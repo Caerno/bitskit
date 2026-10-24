@@ -1,23 +1,79 @@
+import numbers
+
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.exceptions import NotFittedError
+from sklearn.utils import check_array, check_random_state
+from sklearn.utils.validation import check_is_fitted
 
 ##########################
 ###      Encoders      ###
 ##########################
                              
-class Encoder(BaseEstimator, TransformerMixin):
+class Encoder(TransformerMixin, BaseEstimator):
+    '''Shared plumbing: frame coercion, input validation, fitted-state check.
+
+    Statistics are learned in `fit` and stored in trailing-underscore attributes,
+    so `check_is_fitted`, `clone`, `get_feature_names_out` and `set_output` all behave.
+    '''
+
     def check_fit(self):
-        if not self.fitted:
-            raise NotFittedError(f"This {type(self).__name__} instance is not fitted yet.\
-                Call 'fit' with appropriate arguments before using this estimator.")
+        check_is_fitted(self)
+
     @staticmethod
     def pd(X):
-        if not isinstance(X,pd.DataFrame):
-            return pd.DataFrame(X)
-        else:
+        if isinstance(X, pd.DataFrame):
             return X
+        # arrays: let sklearn enforce 2-D, finite-or-NaN, non-sparse, non-complex
+        kw = {"ensure_all_finite": "allow-nan"} if _NEW_VALIDATE else {"force_all_finite": "allow-nan"}
+        arr = check_array(X, dtype=None, ensure_min_samples=1, **kw)
+        if arr.dtype == object:
+            for v in arr.ravel():
+                if not isinstance(v, (str, bytes, numbers.Number, type(None))) and v is not pd.NA:
+                    raise TypeError("argument must be a string or a number")
+        return pd.DataFrame(arr)
+
+    def _remember_input(self, X):
+        self.n_features_in_ = X.shape[1]
+        if all(isinstance(c, str) for c in X.columns):
+            self.feature_names_in_ = np.asarray(X.columns, dtype=object)
+        elif hasattr(self, "feature_names_in_"):
+            del self.feature_names_in_
+
+    def _check_input(self, X):
+        X = self.pd(X)
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(f"X has {X.shape[1]} features, but {type(self).__name__} "
+                             f"is expecting {self.n_features_in_} features as input")
+        if hasattr(self, "feature_names_in_") and list(X.columns) != list(self.feature_names_in_):
+            if all(isinstance(c, str) for c in X.columns):
+                raise ValueError("The feature names should match those that were passed during fit.")
+            X = X.set_axis(self.feature_names_in_, axis=1)
+        elif not hasattr(self, "feature_names_in_"):
+            X = X.set_axis(range(X.shape[1]), axis=1)
+        return X
+
+    # tags: NaN is the input we exist for
+    def _more_tags(self):
+        return {"allow_nan": True, "preserves_dtype": []}
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.input_tags.allow_nan = True
+        tags.transformer_tags.preserves_dtype = []
+        return tags
+
+
+try:  # sklearn >= 1.6 renamed force_all_finite
+    import inspect as _inspect
+    _NEW_VALIDATE = "ensure_all_finite" in _inspect.signature(check_array).parameters
+except Exception:  # pragma: no cover
+    _NEW_VALIDATE = False
+
+
+def _is_numeric(s: pd.Series) -> bool:
+    return pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
+
 
 class FeatureTrans:
     ''' Collection of data-transformation features '''
@@ -112,18 +168,18 @@ class FeatureTrans:
                          name=data.name + "_bilabel")
 
     @staticmethod
-    def fuzzy_mean(data:pd.Series,astype=float) -> pd.Series:
-        '''Filling nan values with fuzzy mean values of corresponding columns
-           () '''
+    def fuzzy_mean(data:pd.Series,astype=float,random_state=None,stats:dict=None) -> pd.Series:
+        '''Fill NaN with draws from N(mean, std) clipped to [min, max].
+        `stats` = {"mean","std","min","max"} learned elsewhere (fit time); default - from `data`.'''
         data = data.copy()
-        d_mean, d_std, d_min, d_max = data.agg(['mean','std','min','max'])
+        if stats is None:
+            stats = data.agg(['mean','std','min','max']).to_dict()
+        rng = check_random_state(random_state)
         d_nan = data.isna()
-        data[d_nan] = np.random.normal(
-            d_mean,
-            d_std,
-            d_nan.sum()
-            ).clip(d_min, d_max)\
-            .astype(astype)
+        if d_nan.any():
+            std = 0.0 if pd.isna(stats["std"]) else stats["std"]
+            draws = rng.normal(stats["mean"], std, d_nan.sum()).clip(stats["min"], stats["max"])
+            data[d_nan] = draws.astype(astype)
         return data
     
     @staticmethod
@@ -175,13 +231,14 @@ class FeatureTrans:
 
     @staticmethod
     def math(data:pd.Series,name:str):
+        # check = domain; eps keeps the signed fallback finite at 0
         math_func = {
-        "cbrt": {"func":np.cbrt,  "check": lambda X: True},
-        "sqrt": {"func":np.sqrt,  "check": lambda X: (X >= 0).all()},
-        "log1p":{"func":np.log1p, "check": lambda X: (X >  0).all()},
-        "log2": {"func":np.log2,  "check": lambda X: (X >  0).all()},
-        "ln":   {"func":np.log,   "check": lambda X: (X >  0).all()},
-        "log10":{"func":np.log10, "check": lambda X: (X >  0).all()}
+        "cbrt": {"func":np.cbrt,  "check": lambda X: True,              "eps": 0.0},
+        "sqrt": {"func":np.sqrt,  "check": lambda X: (X >= 0).all(),    "eps": 0.0},
+        "log1p":{"func":np.log1p, "check": lambda X: (X >  -1).all(),   "eps": 0.0},
+        "log2": {"func":np.log2,  "check": lambda X: (X >  0).all(),    "eps": 1e-24},
+        "ln":   {"func":np.log,   "check": lambda X: (X >  0).all(),    "eps": 1e-24},
+        "log10":{"func":np.log10, "check": lambda X: (X >  0).all(),    "eps": 1e-24}
         }
 
         if name.startswith("pow"):
@@ -190,11 +247,13 @@ class FeatureTrans:
         else:
             terms = math_func[name]
             check, func = terms["check"], terms["func"]
-
-            if check(data):
-                return pd.Series( func(data), name=data.name + f"_{name}", index = data.index  )
+            values = data.astype(float)
+            if check(values.dropna()):
+                out = func(values)
             else:
-                return pd.Series( func(data.apply(abs)+1e-24), name=data.name + f"_{name}", index = data.index  ) # TODO: remove hack
+                # out of domain: odd (signed) extension, sign(x) * f(|x|) - monotone and finite
+                out = np.sign(values) * func(np.abs(values) + terms["eps"])
+            return pd.Series( out, name=data.name + f"_{name}", index = data.index )
     
     @staticmethod
     def qcut(data,n):
@@ -205,179 +264,164 @@ class FeatureTrans:
         return pd.Series( pd.cut(data,n,labels=False,duplicates="drop"),name=data.name+f"_cut{n}")
 
 
-class NanFixer(Encoder,FeatureTrans):
+class NanFixer(Encoder):
     '''
-    There is different (yet primitive) strategies for filling NAN values
-    this class giving a possibility to grid search through them
+    Fill the gaps, one strategy per column, chosen and *measured* at `fit` time:
+
+    | column  | condition               | fill                                              |
+    | numeric | NA share <= `lim`       | `method` ("mean"/"median") of the fit data        |
+    | numeric | NA share >  `lim`       | draws from N(mean, std) of the fit data, clipped  |
+    | object  | one value > 25 % (fit)  | that mode                                         |
+    | object  | otherwise               | the `filler` string                               |
+
+    Other dtypes pass through. Parameters are grid-searchable.
     '''
-    def __init__(self,lim:float=0.225,method:str="mean",filler:str="U"):
-        '''Initiating object: copying parameters to self'''
+    def __init__(self,lim:float=0.225,method:str="mean",filler:str="U",random_state=None):
         self.lim = lim
-        self.plan = {}
         self.method = method
         self.filler = filler
-        self.fitted = False
-#         logging.debug("Initialized %s object with parameters:\
-# \tmax share of NA in column to apply robust methods: %s,\
-# \taggregation mode for robust method: %s,\
-# \tfiller for NA values in other cases: %s",
-#             __class__.__name__,lim,method,filler)
-    
-    def fit(self, X:pd.DataFrame,y=None):
-        '''
-        Making a plan for filling NA values depending on parameters
-        and dtypes of data
-        '''
-        X = self.pd(X)
+        self.random_state = random_state
 
+    def fit(self, X, y=None):
+        X = self.pd(X)
+        self._remember_input(X)
+        plan = {}
         for col in X.columns:
             data = X[col]
-            datanan = data.isna().sum()/len(data)
-            datatype = data.dtype
-            datanum = datatype in [np.dtype(t) for t in (int, float, 'int64')]
-            datafloat = datatype == np.dtype(float)
-            if datanum:
+            if _is_numeric(data):
+                datanan = data.isna().mean()
                 if datanan > self.lim:
-                    self.plan[col] = {
-                        "func":__class__.fuzzy_mean,
-                        "param":{"astype":float if datafloat else int} 
-                        }
+                    stats = data.agg(['mean','std','min','max']).to_dict()
+                    plan[col] = ("fuzzy", {"stats": stats,
+                                           "astype": float if pd.api.types.is_float_dtype(data) else int})
                 else:
-                    self.plan[col] = {
-                        "func":__class__.robust,
-                        "param":{"method":self.method} 
-                        }
-            elif datatype == np.dtype(object):
-                datamodefreq = data.value_counts()[data.mode()]/len(data)
-                if datamodefreq.iloc[0] > 0.25: # TODO: in parameters?
-                    self.plan[col] = {
-                        "func":__class__.robust,
-                        "param":{"method":"mode"} 
-                        }
-                else:     
-                    self.plan[col] = {
-                        "func":__class__.fill,
-                        "param":{"filler":self.filler} 
-                        }
-        self.fitted = True
-        # TODO: drop rows in X then y is NA
+                    value = data.agg(self.method)
+                    plan[col] = ("value", value)
+            elif data.dtype == object or isinstance(data.dtype, pd.CategoricalDtype) \
+                    or pd.api.types.is_string_dtype(data):
+                counts = data.value_counts(dropna=True)
+                if len(counts) and counts.iloc[0] / len(data) > 0.25:
+                    plan[col] = ("value", counts.index[0])
+                else:
+                    plan[col] = ("value", self.filler)
+            # anything else: no entry -> pass through
+        self.plan_ = plan
         return self
 
-    def transform(self, X:pd.DataFrame):
-        '''Following previously setted plan'''
+    def transform(self, X):
         self.check_fit()
+        was_frame = isinstance(X, pd.DataFrame)
+        X = self._check_input(X)
+        result = X.copy()
+        rng = check_random_state(self.random_state)
+        for col, (kind, param) in self.plan_.items():
+            data = X[col]
+            if kind == "fuzzy":
+                result[col] = FeatureTrans.fuzzy_mean(data, astype=param["astype"],
+                                                      random_state=rng, stats=param["stats"])
+            else:
+                if isinstance(data.dtype, pd.CategoricalDtype) and param not in data.cat.categories:
+                    data = data.astype(object)
+                result[col] = data.fillna(param)
+        return result if was_frame else result.to_numpy()   # you get what you gave
 
-        X = self.pd(X)
+    def get_feature_names_out(self, input_features=None):
+        self.check_fit()
+        if hasattr(self, "feature_names_in_"):
+            return np.asarray(self.feature_names_in_, dtype=object)
+        return np.asarray([f"x{i}" for i in range(self.n_features_in_)], dtype=object)
 
-        result = pd.DataFrame().reindex_like(X)
-        for col in X:
-            if col not in self.plan: # dtype we have no strategy for - pass through
-                result[col] = X[col]
-                continue
-            func, param = self.plan[col]["func"], self.plan[col]["param"]
-            result[col] = func(X[col],**param)
 
-        return result
-        
-class Digitalize(Encoder,FeatureTrans):
+class Digitalize(Encoder):
     '''
-    There is a bunch of methods that can be used to transform data:
-    vectorization, hashing, transform by frequency, in bins, by quantiles groups, etc...
-    Here we will implement some of them in one class 
-    with some logic of automatic application
+    Mixed frame -> numeric frame. The plan *and its statistics* come from `fit`:
+
+    | column      | condition                 | result                                              |
+    | numeric     | < 3 unique                | as is                                               |
+    | any         | < `alim` unique           | one-hot over the categories seen at fit (unseen -> all zeros) |
+    | numeric     | mode "cut" / "qcut"       | `ncut` bins with edges from the fit data            |
+    | numeric     | mode "raw"                | as is                                               |
+    | non-numeric | >= `alim` unique          | frequency rank from the fit data: top -> 1, tail and unseen -> `ncut` |
+
+    `final` is kept for backwards compatibility and does nothing.
     '''
     def __init__(self,final:bool=True,alim:int=10,mode:str="raw",ncut:int=5):
-        '''Initiating object: copying parameters to self'''
         self.alim = alim
         self.ncut = ncut
         self.mode = mode
         self.final = final
-        self.fitted = False
-#         logging.debug("Initialized %s object with parameters:\
-# \tfinal transform (result must be not whole dataset, but 'X, y'): %s,\
-# \tmax additional features for one-hot transformation: %s,\
-# \ttransformation mode for numeric features: %s,\
-# \tn of top freq features to keep: %s",
-#             __class__.__name__,final,alim,mode,ncut)
-    
-    def fit(self, X:pd.DataFrame,y=None):
-        '''
-        Making a plan for transforming values 
-        depending on parameters and dtypes of data
-        '''
+
+    def fit(self, X, y=None):
         X = self.pd(X)
-
-        self.features = []
-
+        self._remember_input(X)
+        plan = []
         for col in X.columns:
             data = X[col]
-            datatype = data.dtype
-            datanum = datatype in [np.dtype(t) for t in (int, float, 'int64')]
-            dataunique = data.nunique()
-            if dataunique < self.alim:
-                if dataunique < 3 and datanum: 
-                    # logging.debug("Column %s (numeric) would be passed as is (raw)",col)
-                    self.features.append({
-                        'name':col,  
-                        'func':__class__.dull,
-                        'param': {}
-                    })
+            numeric = _is_numeric(data)
+            nunique = data.nunique()
+            if nunique < self.alim:
+                if nunique < 3 and numeric:
+                    plan.append((col, "raw", None))
                 else:
-                    # logging.debug("Column %s with %i columns would be one-hot encoded",col,dataunique)
-                    self.features.append({
-                        'name':col,  
-                        'func':pd.get_dummies,
-                        'param': {"prefix":col[:5]} #TODO: move it to variables
-                        })
-            elif datanum:
+                    cats = pd.Series(data.dropna().unique())
+                    try:
+                        cats = cats.sort_values()
+                    except TypeError:
+                        pass
+                    plan.append((col, "onehot", list(cats)))
+            elif numeric:
                 if self.mode == "cut":
-                    # logging.debug("Column %s (numeric) would be binned in %i equal-spaced bins",col,self.ncut)
-                    self.features.append({
-                        'name':col,  
-                        'func':pd.cut,
-                        'param': {"bins":self.ncut,"labels":False}
-                    })
+                    lo, hi = data.min(), data.max()
+                    edges = np.linspace(lo, hi, self.ncut + 1)
+                    plan.append((col, "bins", edges))
                 elif self.mode == "qcut":
-                    # logging.debug("Column %s (numeric) would be binned in %i equal-sized bins",col,self.ncut)
-                    self.features.append({
-                        'name':col,  
-                        'func':pd.qcut,
-                        'param': {"q":self.ncut,"labels":False,"duplicates":"drop"}
-                    })
-                else: # self.mode == "raw":
-                    # logging.debug("Column %s (numeric) would be passed as is (raw)",col)
-                    self.features.append({
-                        'name':col,  
-                        'func':lambda data:data,
-                        'param': {}
-                    })
+                    edges = np.unique(data.quantile(np.linspace(0, 1, self.ncut + 1)).to_numpy())
+                    plan.append((col, "bins", edges))
+                else:
+                    plan.append((col, "raw", None))
             else:
-                # logging.debug("Column %s (non-numeric) would be freq.coded with %i top variants",col,self.ncut)
-                self.features.append({
-                    'name':col,  
-                    'func':__class__.top,
-                    'param': {"n":self.ncut}
-                    })
-        self.fitted = True
+                ranks = {v: min(i + 1, self.ncut) for i, v in enumerate(data.value_counts().index)}
+                plan.append((col, "rank", ranks))
+        self.plan_ = plan
+        self.feature_names_out_ = np.asarray(
+            [name for col, kind, param in plan for name in self._names(col, kind, param)], dtype=object)
         return self
 
-    def transform(self, X:pd.DataFrame):
-        '''Following previously setted plan'''
+    def _names(self, col, kind, param):
+        if kind == "onehot":
+            return [f"{col}_{v}" for v in param]
+        if kind == "bins":
+            return [f"{col}_{self.mode}{self.ncut}"]
+        if kind == "rank":
+            return [f"{col}_top{self.ncut}"]
+        return [str(col)]
+
+    def transform(self, X):
         self.check_fit()
-        
-        X = self.pd(X)
+        was_frame = isinstance(X, pd.DataFrame)
+        X = self._check_input(X)
+        parts = []
+        for col, kind, param in self.plan_:
+            data = X[col]
+            names = self._names(col, kind, param)
+            if kind == "raw":
+                parts.append(data.rename(names[0]))
+            elif kind == "onehot":
+                for v, name in zip(param, names):
+                    parts.append((data == v).astype("uint8").rename(name))
+            elif kind == "bins":
+                edges = param
+                values = data.astype(float).clip(edges[0], edges[-1])
+                binned = pd.cut(values, edges, labels=False, include_lowest=True, duplicates="drop")
+                parts.append(binned.rename(names[0]))
+            else:  # rank
+                parts.append(data.map(param).fillna(self.ncut).astype(int).rename(names[0]))
+        out = pd.concat(parts, axis=1) if parts else pd.DataFrame(index=X.index)
+        return out if was_frame else out.to_numpy()   # you get what you gave
 
-        data_series = []
-        # logging.debug("Transforming features by the plan")
-        for feature in self.features:
-            name, func, param = feature['name'], feature['func'], feature['param']
-            # logging.debug("Column %s: Function %s applied with params %s",name,func,param)
-            data_series.append(
-                func(X[name],**param)
-            )
-        df_result = pd.concat(data_series,axis=1)
-
-        return df_result
+    def get_feature_names_out(self, input_features=None):
+        self.check_fit()
+        return self.feature_names_out_
 
 ##########################
 ###     Estimators     ###

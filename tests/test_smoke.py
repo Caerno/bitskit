@@ -132,7 +132,8 @@ def test_digitalize(X):
 @pytest.mark.parametrize("mode", ["raw", "cut", "qcut"])
 def test_digitalize_modes(X, mode):
     out = C.Digitalize(mode=mode, ncut=4).fit_transform(X.fillna(0))
-    assert out["age"].nunique() <= (4 if mode != "raw" else len(X))
+    col = "age" if mode == "raw" else f"age_{mode}4"
+    assert out[col].nunique() <= (4 if mode != "raw" else len(X))
 
 
 def test_pipeline_and_clone(X):

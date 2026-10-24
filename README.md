@@ -28,7 +28,7 @@ Requires Python ≥ 3.9, numpy, pandas, scikit-learn, matplotlib, seaborn.
 
 ```python
 import pandas as pd
-from bitskitten import informer, informer_print, imperfection, NanFixer, Digitalize
+from bitskitten import informer, informer_print, imperfection, text_imperfection, NanFixer, Digitalize
 
 df = pd.concat([train, test])          # test rows have no target -> NaN
 
@@ -44,11 +44,21 @@ imperfection(df)                       # what is missing and how varied it is
 `imperfection` returns a frame sorted by NA share — share of missing values, number of
 unique values, dtype and the values themselves. By default it shows non-numeric columns
 only; `numeric=True` adds the rest, `no_nan=True` keeps only columns that actually have gaps.
+`informer` switches to `describe()` of the target when it has more than `max_classes` distinct
+values (regression).
+
+`text_imperfection(texts)` is the same look at a corpus: one row per defect — empty, too short,
+control characters, not NFKC-normalized, URL, HTML tag, base64-like run, repeated character or
+word, Cyrillic and Latin mixed inside a word, few letters, exact duplicate — with share, count
+and a few offending examples. Rows with zero hits are hidden (`no_clean=False` shows them).
 
 ## Encoders
 
-Both are `BaseEstimator` + `TransformerMixin`, so `fit`/`transform`/`fit_transform`,
-`get_params`, `clone` and grid search over their parameters all work.
+Both are `TransformerMixin` + `BaseEstimator` and pass `check_estimator`: statistics are
+learned at `fit` and applied at `transform`, so the test set never leaks into its own filling,
+a batch that lacks a category still comes out with the same columns, `get_feature_names_out`,
+`set_output(transform="pandas")`, `check_is_fitted`, `clone` and grid search all work.
+A frame in gives a frame out; an array in gives an array out (or a frame with `set_output`).
 
 ```python
 from sklearn.pipeline import Pipeline
@@ -69,27 +79,30 @@ grid = GridSearchCV(pipe, {
 })
 ```
 
-**`NanFixer(lim=0.225, method="mean", filler="U")`** — picks a filling strategy per column
-at `fit` time and applies it at `transform` time:
+**`NanFixer(lim=0.225, method="mean", filler="U", random_state=None)`** — picks a filling
+strategy per column at `fit` time, measures it on the fit data, applies it at `transform`:
 
-| column | condition | strategy |
+| column | condition (on the fit data) | fill |
 |---|---|---|
-| numeric | NA share ≤ `lim` | `method` (`mean`/`median`) |
-| numeric | NA share > `lim` | random draw from the column's own normal distribution, clipped to its range |
-| object | one value dominates (>25%) | mode |
+| numeric | NA share ≤ `lim` | `method` (`mean`/`median`) of the fit data |
+| numeric | NA share > `lim` | draws from N(mean, std) of the fit data, clipped to its range |
+| object | one value dominates (>25%) | that mode |
 | object | otherwise | the `filler` string |
 
-Columns of any other dtype pass through untouched.
+Columns of any other dtype pass through untouched. The plan is in `plan_` after `fit`.
 
 **`Digitalize(alim=10, mode="raw", ncut=5)`** — turns a mixed frame into a numeric one:
 
-| column | condition | result |
+| column | condition (on the fit data) | result |
 |---|---|---|
 | numeric | < 3 unique values | as is |
-| any | < `alim` unique values | one-hot (`pd.get_dummies`) |
-| numeric | `mode="cut"` / `"qcut"` | binned into `ncut` equal-spaced / equal-sized bins |
+| any | < `alim` unique values | one-hot over the categories seen at fit: `col_value`; an unseen value → all zeros |
+| numeric | `mode="cut"` / `"qcut"` | `col_cut5` / `col_qcut5`: `ncut` equal-spaced / equal-sized bins with edges from the fit data; out-of-range values go to the edge bins |
 | numeric | `mode="raw"` | as is |
-| non-numeric | ≥ `alim` unique values | top-`ncut` frequency rating (most frequent → 1, the tail → `ncut`) |
+| non-numeric | ≥ `alim` unique values | `col_top5`: frequency rank from the fit data (most frequent → 1, the tail and unseen values → `ncut`) |
+
+Output column names are `get_feature_names_out()`; up to 0.2 they were `pd.get_dummies`
+prefixes (`col[:5]_value`) and depended on the batch.
 
 **`FeatureTrans(series)`** is the shared kit both encoders are built from, and it is
 iterable: it yields every transformation that makes sense for that column's dtype —
@@ -103,6 +116,21 @@ candidates = pd.concat(list(FeatureTrans(df["Fare"])), axis=1)
 Its pieces are static methods you can also call directly: `count`, `freq`, `top`,
 `cut`, `qcut`, `math`, `bilabel`, `fuzzy_mean`, `robust`, `fill`.
 
+## Metric
+
+```python
+from bitskitten import harmonic_score, harmonic_scorer
+
+harmonic_score(y_true, y_pred)                      # 1.0 perfect, 0.0 if any class is lost
+cross_val_score(clf, X, y, scoring=harmonic_scorer)
+GridSearchCV(pipe, grid, scoring=harmonic_scorer)
+```
+
+`harmonic_score` is the harmonic mean of every per-class precision and every per-class
+recall — a class-agnostic generalization of F1 for when no class is "the positive one".
+A class that is never predicted or never recovered pulls it to 0. `harmonic_from_confusion(conf)`
+returns `(score, precision[], recall[])` from a ready confusion matrix.
+
 ## Plots
 
 ```python
@@ -112,10 +140,8 @@ hm, precision, recall = plot_conf_map(confusion_matrix(y_true, y_pred), title="R
 ```
 
 `plot_conf_map` draws the confusion matrix as shares, with a precision row, a recall
-column and — in the corner — the harmonic mean of all of them. That last number is the
-point of it: a class-agnostic generalization of F1 for when no class is "the positive one".
-Returns `(harmonic_mean, precision, recall)`; `blind=True` computes without drawing,
-which is what you want inside a scoring loop.
+column and — in the corner — `harmonic_score`. Returns `(harmonic_mean, precision, recall)`;
+`blind=True` computes without drawing.
 
 `plot_some_scatters(X, y)` — pairwise scatter plots of every column combination, coloured by `y`.
 
@@ -165,8 +191,11 @@ pip install -e .[test]
 pytest
 ```
 
+The repo root *is* the package (flat layout), so the clone has to be in a folder named
+`bitskitten` for `pytest` to import it; CI installs the wheel first for the same reason.
+
 The drop-in zip in `download/` is a plain stdlib call, no notebook needed:
 
 ```bash
-python -m zipfile -c download/bitskitten.zip __init__.py classes.py input.py output.py
+python -m zipfile -c download/bitskitten.zip __init__.py classes.py input.py metrics.py output.py text.py
 ```

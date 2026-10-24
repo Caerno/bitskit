@@ -2,39 +2,52 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-import statistics as s
 import itertools as it
 from math import factorial
+
+try:
+    from .metrics import harmonic_from_confusion
+except ImportError:  # zipped drop-in: modules side by side
+    from metrics import harmonic_from_confusion
 
 #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  
 #  #  #  #    Printing functions    #  #  #  #  
 #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  
 
-def informer(df:pd.DataFrame,target:str) -> dict:
+def informer(df:pd.DataFrame,target:str,max_classes:int=20) -> dict:
     '''
-    Function for initial dataset analysis - 
-    returning dict with number of observations, features & classes,
+    Initial look at a train+test frame (test rows have NaN target):
+    observations, features, and either class shares or - when the target has more than
+    `max_classes` distinct values (regression) - its `describe()` under "target".
     '''
     df_train = df[~df[target].isna()]
-    classes = df_train[target].value_counts()
     tr_n, tr_f = df_train.shape
     te_n, _ = df[df[target].isna()].shape
+    y = df_train[target]
+    is_regression = pd.api.types.is_numeric_dtype(y) and y.nunique() > max_classes
+    classes = None if is_regression else y.value_counts()
 
     return {
         "classes": classes,
-        "n_cls": len(classes),
+        "n_cls": 0 if classes is None else len(classes),
+        "target": y.describe() if is_regression else None,
         "features": tr_f,
         "train_obs": tr_n,
         "test_obs": te_n,
         }
 
 def informer_print(info:dict) -> None:
-    txt_classes = ", ".join([f"{cls}: {n/(info['train_obs']):.1%}" 
-                    for cls, n in info["classes"].items()])
-    print(f'''\n\tFeatures:\t{info['features']}
-    \tObservations:\t{info['train_obs']}/{info['test_obs']}
-    \ttrain dataset:\t{info['train_obs']/(info['train_obs']+info['test_obs']):.1%}
-    \tclasses:\t{txt_classes}''')
+    total = info['train_obs'] + info['test_obs']
+    print(f"\n\tFeatures:\t{info['features']}")
+    print(f"\tObservations:\t{info['train_obs']}/{info['test_obs']}")
+    print(f"\ttrain dataset:\t{info['train_obs']/total:.1%}")
+    if info["classes"] is not None:
+        txt_classes = ", ".join([f"{cls}: {n/(info['train_obs']):.1%}"
+                        for cls, n in info["classes"].items()])
+        print(f"\tclasses:\t{txt_classes}")
+    else:
+        t = info["target"]
+        print(f"\ttarget:\t\tmin {t['min']:.3g}, median {t['50%']:.3g}, mean {t['mean']:.3g}, max {t['max']:.3g}")
 
 def imperfection(df:pd.DataFrame,numeric:bool=False,no_nan:bool=False) -> pd.DataFrame:
     '''
@@ -98,6 +111,7 @@ comb = lambda n, k: factorial(n) / (factorial(k) * factorial(n-k)) # n! / (k! * 
 comb_2 = lambda n: comb(n,2)
 
 def plot_some_scatters(X,y,name:str=None,s:float=5):
+    X = np.asarray(X)
     n, m = X.shape
     ax_combs = tuple(it.combinations(range(m),r=2))
     k = comb_2(m)
@@ -128,13 +142,8 @@ def plot_conf_map(
     conf_m = np.reshape(np.array(conf),(q,q))
     conf_share = conf_m/np.sum(conf)
 
-    true_ans = np.diag(conf_m)
-    p_list = true_ans / (np.sum(conf_m, axis=0) + 2.2250738585072014e-308 ) # divide by zero hack
-    r_list = true_ans / (np.sum(conf_m, axis=1) + 2.2250738585072014e-308 ) # divide by zero hack
-
-    # generalization of F1 metrix since we don't know in advance which class is the main one
-    
-    hm = s.harmonic_mean(np.r_[p_list,r_list] + 2.2250738585072014e-308) 
+    # the metric itself lives in metrics.harmonic_score; here we only draw it
+    hm, p_list, r_list = harmonic_from_confusion(conf_m)
 
     if not blind:
         coef_m = np.hstack((
