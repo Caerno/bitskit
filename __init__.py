@@ -6,8 +6,9 @@ Submodules stay importable on their own (`from bitskitten import output`),
 which is also how the zipped drop-in build is used: `from classes import NanFixer`.
 '''
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
+from .bandit import ThompsonScheduler, pass_power
 from .classes import Digitalize, Encoder, FeatureTrans, NanFixer, SlowPolyLinearReg
 from .input import number
 from .metrics import harmonic_from_confusion, harmonic_score, harmonic_scorer
@@ -24,6 +25,7 @@ from .output import (
 )
 
 __all__ = [
+    "ThompsonScheduler", "pass_power",
     "Digitalize", "Encoder", "FeatureTrans", "NanFixer", "SlowPolyLinearReg",
     "number",
     "harmonic_from_confusion", "harmonic_score", "harmonic_scorer",

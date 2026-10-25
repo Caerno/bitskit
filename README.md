@@ -131,6 +131,61 @@ recall — a class-agnostic generalization of F1 for when no class is "the posit
 A class that is never predicted or never recovered pulls it to 0. `harmonic_from_confusion(conf)`
 returns `(score, precision[], recall[])` from a ready confusion matrix.
 
+## Test scheduler for flaky suites
+
+```python
+from bitskitten.bandit import ThompsonScheduler
+
+sched = ThompsonScheduler(["happy_path", "reschedule", "angry_user"],
+                          threshold=0.9, seed=0)
+report = sched.run(run_scenario, budget=80)   # run_scenario(name) -> bool
+print(report)      # runs, passes, mean, 95 % interval, pass^3, verdict per scenario
+```
+
+For suites where one run of a scenario is a coin flip (LLM bots, anything
+stochastic). Each scenario carries a Beta posterior over its pass rate; the next
+run goes to the scenario most likely to fail (Thompson sampling), scenarios whose
+interval has cleared or missed the threshold are retired, and the loop stops when
+nothing is left to learn or the budget is out. `pass_power(alpha, beta, k)` is the
+tau-bench pass^k with the posterior integrated out; `width=` retires scenarios that
+sit on the threshold once their interval is narrow enough; `min_runs=` (default 3)
+stops a single failure from deciding a verdict.
+
+## Regression testing for dialogue agents
+
+```python
+from bitskitten.qa import Suite, Judge, Checklist, ScriptedUser, TopicClassifier, BotStep, format_report
+
+suite = Suite(scenarios,                                   # Scenario.from_dict(...) per YAML entry
+              new_bot=lambda sc: MyBot(),                  # bot(text) -> str | BotStep(text, state, slots, signals)
+              new_user=lambda sc, seed: ScriptedUser(classify, asks, facts=sc.facts, seed=seed),
+              gates={"collecting_states": {"collecting_date"}},
+              judge=Judge(model, Checklist.from_dicts(items)))   # model(prompt) -> str, any provider
+result = suite.run(budget=80, threshold=0.9, max_runs=40)
+print(result.report)                    # per scenario: runs, mean, 95 % interval, pass^3, verdict
+print(format_report(result.failures))   # failed runs grouped by what failed
+```
+
+For bots where one run is a coin flip. Per run, cheapest first: the outcome
+against the scenario and trace invariants (stuck in a state, the same reply
+verbatim, invalid slot value, a number not in the allowed set, a scripted user's
+record of re-asks) need no model; the judge is called only on runs that pass
+them. The next run goes where a failure is most likely (Thompson sampling);
+decided scenarios retire, the loop stops when nothing is left to learn.
+
+- **Users.** `ScriptedUser` reacts to what the bot said (markers you supply),
+  hands out facts and records `repeated_ask` / `unexpected_ask` instead of
+  quietly answering them. `MarkovUsers` varies wording from real utterances at
+  zero model cost. `CallableUser` wraps any model.
+- **Judge.** Repeated judging merges binary items by majority, not by mean.
+  `item_agreement(judged, human)` gives per-item kappa against your own labels
+  — check it before trusting an item; `pick_threshold` picks the score cut.
+- **Cost of a verdict.** Proving "passes at least 90 %" at 95 % takes 35 clean
+  runs in a row; that is the threshold's price, not the scheduler's. A scenario
+  sitting right at the threshold cannot be decided cheaply — cap it with `max_runs`.
+- `validate_scenarios(entries, Vocabulary(...))` checks a scenario file and flags
+  absolute dates that will expire.
+
 ## Plots
 
 ```python
@@ -194,8 +249,10 @@ pytest
 The repo root *is* the package (flat layout), so the clone has to be in a folder named
 `bitskitten` for `pytest` to import it; CI installs the wheel first for the same reason.
 
-The drop-in zip in `download/` is a plain stdlib call, no notebook needed:
+The drop-in zip in `download/` is built from committed files only, so no `__pycache__`
+gets in:
 
 ```bash
-python -m zipfile -c download/bitskitten.zip __init__.py classes.py input.py metrics.py output.py text.py
+git archive --format=zip -o download/bitskitten.zip HEAD \
+    __init__.py bandit.py classes.py input.py metrics.py output.py text.py qa
 ```

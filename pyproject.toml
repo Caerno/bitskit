@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bitskitten"
-version = "0.3.0"
+version = "0.4.0"
 description = "EDA reports, plots and sklearn-compatible encoders"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -29,10 +29,11 @@ Homepage = "https://github.com/Caerno/bitskit"
 # flat layout: the repo root itself is the package,
 # so `import classes` (zip drop-in) and `import bitskitten.classes` both work
 [tool.setuptools]
-packages = ["bitskitten"]
+packages = ["bitskitten", "bitskitten.qa"]
 
 [tool.setuptools.package-dir]
 bitskitten = "."
+"bitskitten.qa" = "qa"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
