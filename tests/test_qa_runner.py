@@ -108,16 +108,18 @@ def test_suite_spends_budget_on_broken_scenario_and_groups_failures():
     scenarios = [renew("renew"), renew("loop"), renew("crash")]
     suite = Suite(scenarios, new_bot, make_user, gates=GATES)
     res = suite.run(budget=40, threshold=0.9, seed=1)
-    verdict = dict(zip(res.report["scenario"], res.report["verdict"]))
+    verdict = {r["scenario"]: r["verdict"] for r in res.rows}
     assert verdict["loop"] == "fail" and verdict["crash"] == "fail"
     assert verdict["renew"] in ("pass", "undecided")
-    runs = dict(zip(res.report["scenario"], res.report["runs"]))
+    runs = {r["scenario"]: r["runs"] for r in res.rows}
     assert runs["loop"] == runs["crash"] == 3                     # min_runs, then retired
     assert res.spent == sum(runs.values()) <= 40
     rep = res.failures
     assert rep.errors == 3 and rep.failing == 3
     assert rep.by_class()["gate"] == 3
     assert "gate" in format_report(rep)
+    pd = pytest.importorskip("pandas")
+    assert isinstance(res.report, pd.DataFrame) and list(res.report["scenario"]) == [r["scenario"] for r in res.rows]
 
 
 def test_flaky_judge_scenario_gets_more_runs_than_stable():
@@ -136,7 +138,7 @@ def test_flaky_judge_scenario_gets_more_runs_than_stable():
     # (0.85) sits near the threshold: without a cap it can eat the budget.
     for seed in range(4):
         res = suite.run(budget=120, threshold=0.9, seed=seed, max_runs=50)
-        r = {d["scenario"]: (d["runs"], d["verdict"]) for d in res.report.to_dict("records")}
+        r = {d["scenario"]: (d["runs"], d["verdict"]) for d in res.rows}
         assert r["stable"][1] == "pass" and r["stable"][0] <= 40, (seed, r)
         assert r["flaky"][1] in ("fail", "undecided") and r["flaky"][0] <= 50, (seed, r)
 

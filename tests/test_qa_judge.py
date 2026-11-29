@@ -8,7 +8,7 @@ import pytest
 from bitskitten.qa import Run, Scenario, Turn, group_failures
 from bitskitten.qa.judge import (
     Checklist, ChecklistItem, Judge, build_prompt, cohen_kappa, format_transcript,
-    item_agreement, merge_verdicts, parse_verdict, pick_threshold, total_score, verbosity,
+    item_agreement, item_agreement_rows, merge_verdicts, parse_verdict, pick_threshold, total_score, verbosity,
 )
 
 CL = Checklist.from_dicts([
@@ -122,7 +122,16 @@ def test_cohen_kappa_known_values():
         cohen_kappa([1], [1, 0])
 
 
+def test_item_agreement_rows_without_pandas():
+    judged = [verdict(greeted=1, fee=f) for f in (1, 0, 1, 0)]
+    human = [{"greeted": 1, "correct_fee": h} for h in (0, 1, 0, 1)]
+    rows = item_agreement_rows(judged, human, CL)
+    assert [r["item"] for r in rows] == ["greeted", "correct_fee"]
+    assert rows[1]["kappa"] == -1.0 and rows[1]["n"] == 4
+
+
 def test_item_agreement_ranks_worst_item_first():
+    pytest.importorskip("pandas")
     judged = [verdict(greeted=1, fee=f) for f in (1, 0, 1, 0)]
     human = [{"greeted": 1, "correct_fee": h} for h in (0, 1, 0, 1)]
     df = item_agreement(judged, human, CL)

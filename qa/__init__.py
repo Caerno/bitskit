@@ -37,7 +37,7 @@ from .checks import (
 )
 from .failures import FailureGroup, FailureReport, classify_items, format_report, group_failures
 from .users import CallableUser, MarkovUser, MarkovUsers, ScriptedUser, TopicClassifier
-from .judge import Checklist, ChecklistItem, Judge, item_agreement, pick_threshold
+from .judge import Checklist, ChecklistItem, Judge, item_agreement, item_agreement_rows, pick_threshold
 from .runner import BotStep, Suite, SuiteResult, simulate
 
 __all__ = [
@@ -47,6 +47,6 @@ __all__ = [
     "check_grounded_numbers", "check_script_adherence",
     "FailureGroup", "FailureReport", "classify_items", "group_failures", "format_report",
     "ScriptedUser", "TopicClassifier", "MarkovUsers", "MarkovUser", "CallableUser",
-    "Checklist", "ChecklistItem", "Judge", "item_agreement", "pick_threshold",
+    "Checklist", "ChecklistItem", "Judge", "item_agreement", "item_agreement_rows", "pick_threshold",
     "BotStep", "Suite", "SuiteResult", "simulate",
 ]

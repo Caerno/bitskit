@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
-import pandas as pd
 
 __all__ = ["Arm", "ThompsonScheduler", "pass_power", "beta_interval"]
 
@@ -231,9 +230,10 @@ class ThompsonScheduler:
 
     # -- reporting ----------------------------------------------------------
 
-    def report(self, *, k: int = 3) -> pd.DataFrame:
-        """One row per scenario: runs, passes, posterior mean, interval,
-        pass^k and the verdict against the threshold. Sorted worst first."""
+    def rows(self, *, k: int = 3) -> List[dict]:
+        """One dict per scenario: runs, passes, posterior mean, interval,
+        pass^k and the verdict against the threshold. Sorted worst first.
+        Plain Python: no pandas needed."""
         rows = []
         for name, arm in self.arms.items():
             lo, hi = self.interval(name)
@@ -247,15 +247,19 @@ class ThompsonScheduler:
                 f"pass^{k}": pass_power(arm.alpha, arm.beta, k),
                 "verdict": self.status(name),
             })
-        return (pd.DataFrame(rows)
-                .sort_values(["mean", "runs"])
-                .reset_index(drop=True))
+        return sorted(rows, key=lambda r: (r["mean"], r["runs"]))
 
-    def run(self, run_once, *, budget: int, k: int = 3) -> pd.DataFrame:
+    def report(self, *, k: int = 3):
+        """`rows()` as a pandas DataFrame (needs pandas)."""
+        from ._deps import need
+        return need("pandas", "ThompsonScheduler.report").DataFrame(self.rows(k=k))
+
+    def run(self, run_once, *, budget: int, k: int = 3):
         """Drive the loop: pick -> run_once(name) -> update, until `done()`.
 
         `run_once(name)` must return a truthy value for a pass. Returns the
-        final report. Raising inside `run_once` aborts the loop; the state
+        final `rows(k)`, worst scenario first; `report(k)` gives the same as a
+        DataFrame. Raising inside `run_once` aborts the loop; the state
         collected so far stays on the scheduler.
         """
         if budget <= 0:
@@ -263,4 +267,4 @@ class ThompsonScheduler:
         while not self.done(budget=budget):
             name = self.pick()
             self.update(name, bool(run_once(name)))
-        return self.report(k=k)
+        return self.rows(k=k)

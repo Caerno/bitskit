@@ -18,7 +18,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install .[test]
+      - run: pip install '.[all,test]'
       - run: pytest -q
         env:
           MPLBACKEND: Agg
+
+  base:
+    # numpy only: the light parts must import and work without pandas, scikit-learn, matplotlib
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install '.[test]'
+      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py

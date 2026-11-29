@@ -83,9 +83,9 @@ def test_decided_scenario_is_retired_so_others_get_budget():
     rep = s.run(_coin(rates), budget=10_000)
     assert s.total_runs < 60
     assert s.arms["bad"].runs == 3          # min_runs, then retired
-    verdict = dict(zip(rep["scenario"], rep["verdict"]))
+    verdict = {r["scenario"]: r["verdict"] for r in rep}
     assert verdict == {"good": "pass", "bad": "fail"}
-    assert list(rep["scenario"]) == ["bad", "good"]  # worst first
+    assert [r["scenario"] for r in rep] == ["bad", "good"]  # worst first
     assert s.pick() is None and s.done()
 
 
@@ -111,7 +111,17 @@ def test_seed_makes_picks_reproducible():
     assert picks[0] == picks[1]
 
 
+def test_rows_are_plain_dicts_worst_first():
+    s = ThompsonScheduler(["a", "b"], threshold=0.5, min_runs=0,
+                          prior={"a": (1, 1), "b": (9, 1)}, seed=0)
+    rows = s.rows(k=2)
+    assert [r["scenario"] for r in rows] == ["a", "b"]
+    assert set(rows[1]) == {"scenario", "runs", "passes", "mean", "lo", "hi", "pass^2", "verdict"}
+    assert rows[1]["verdict"] == "pass" and rows[1]["mean"] == pytest.approx(0.9)
+
+
 def test_per_scenario_prior_and_report_columns():
+    pytest.importorskip("pandas")
     s = ThompsonScheduler(["a", "b"], threshold=0.5, min_runs=0,
                           prior={"a": (1, 1), "b": (9, 1)}, seed=0)
     rep = s.report(k=2)

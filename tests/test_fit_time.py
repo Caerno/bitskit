@@ -166,6 +166,18 @@ def test_harmonic_score():
     assert 0 < harmonic_score(y, [0, 0, 0, 1, 2, 2]) < 1
 
 
+@pytest.mark.parametrize("y, p, labels", [
+    ([0, 1, 2, 2, 1], [0, 2, 2, 1, 1], None),
+    (["b", "a", "c", "a"], ["a", "a", "c", "b"], None),
+    ([0, 1, 1, 3], [0, 1, 2, 3], [3, 1, 0]),          # given order, label 2 not counted
+    ([0, 1, 1], [0, 1, 1], [0, 1, 5]),                # a label nobody has
+])
+def test_confusion_matches_sklearn(y, p, labels):
+    from sklearn.metrics import confusion_matrix
+    from bitskitten.metrics import confusion
+    assert (confusion(y, p, labels) == confusion_matrix(y, p, labels=labels)).all()
+
+
 def test_harmonic_scorer_in_cv():
     rng = np.random.default_rng(0)
     X = pd.DataFrame(rng.normal(size=(120, 3)))

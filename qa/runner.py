@@ -23,7 +23,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
-import pandas as pd
 
 from ..bandit import ThompsonScheduler
 from .checks import check_run, validate_run
@@ -88,10 +87,16 @@ class Outcome:
 
 @dataclass
 class SuiteResult:
-    report: pd.DataFrame
+    rows: List[Dict[str, Any]]      # ThompsonScheduler.rows(): one dict per scenario, worst first
     outcomes: List[Outcome]
     failures: FailureReport
     spent: int
+
+    @property
+    def report(self):
+        """`rows` as a pandas DataFrame (needs pandas)."""
+        from .._deps import need
+        return need("pandas", "SuiteResult.report").DataFrame(self.rows)
 
 
 @dataclass
@@ -158,7 +163,7 @@ class Suite:
             spent += 1
             if out.passed is not None:
                 sched.update(sid, out.passed)
-        return SuiteResult(sched.report(), outcomes, self.failure_report(outcomes), spent)
+        return SuiteResult(sched.rows(), outcomes, self.failure_report(outcomes), spent)
 
     def failure_report(self, outcomes: Sequence[Outcome]) -> FailureReport:
         gate_items = {k for o in outcomes for k in (o.run.items or {}) if k.startswith("gate:")}

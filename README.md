@@ -1,16 +1,22 @@
 # bitskitten
 
-A small toolbox of things I kept re-typing in every EDA notebook:
-quick dataset reports, a few plots, and sklearn-compatible encoders that can be
-dropped straight into a `Pipeline` / `GridSearchCV`.
+A small toolbox of things I kept re-typing: quick dataset reports, a few plots and
+sklearn-compatible encoders for EDA notebooks, and a regression harness for LLM bots
+(scenario suites, checklist judge, Thompson-sampling scheduler).
 
 Nothing here is a framework. Each helper is one function or one class you can read in a minute.
 
 ## Install
 
 ```bash
-pip install bitskitten
+pip install bitskitten            # numpy only: test scheduler, bot regression harness, metric
+pip install 'bitskitten[ml]'      # + pandas, scikit-learn: encoders, NanFixer, harmonic_scorer
+pip install 'bitskitten[eda]'     # + pandas, matplotlib, seaborn: reports and plots
+pip install 'bitskitten[all]'     # everything
 ```
+
+Each part loads its dependencies only when you use it: `import bitskitten` costs numpy,
+not pandas and scikit-learn. A name whose extra is missing fails with the line to install.
 
 The latest commit: `pip install git+https://github.com/Caerno/bitskit.git`.
 On Kaggle / Colab the same lines work in a cell (`!pip install ...`).
@@ -22,7 +28,7 @@ as a dataset and install it from disk:
 pip install --no-deps /kaggle/input/<your-dataset>/bitskit-main.zip
 ```
 
-Requires Python ≥ 3.9, numpy, pandas, scikit-learn, matplotlib, seaborn.
+Requires Python ≥ 3.9 and numpy; the rest comes with the extras above.
 
 ## Quick start
 
@@ -138,8 +144,9 @@ from bitskitten.bandit import ThompsonScheduler
 
 sched = ThompsonScheduler(["happy_path", "reschedule", "angry_user"],
                           threshold=0.9, seed=0)
-report = sched.run(run_scenario, budget=80)   # run_scenario(name) -> bool
-print(report)      # runs, passes, mean, 95 % interval, pass^3, verdict per scenario
+rows = sched.run(run_scenario, budget=80)     # run_scenario(name) -> bool
+# one dict per scenario, worst first: runs, passes, mean, 95 % interval, pass^3, verdict
+print(sched.report())                          # the same as a DataFrame, needs pandas
 ```
 
 For suites where one run of a scenario is a coin flip (LLM bots, anything
@@ -162,7 +169,8 @@ suite = Suite(scenarios,                                   # Scenario.from_dict(
               gates={"collecting_states": {"collecting_date"}},
               judge=Judge(model, Checklist.from_dicts(items)))   # model(prompt) -> str, any provider
 result = suite.run(budget=80, threshold=0.9, max_runs=40)
-print(result.report)                    # per scenario: runs, mean, 95 % interval, pass^3, verdict
+print(result.rows)                      # per scenario: runs, mean, 95 % interval, pass^3, verdict
+                                        # result.report: the same as a DataFrame, needs pandas
 print(format_report(result.failures))   # failed runs grouped by what failed
 ```
 
@@ -178,7 +186,8 @@ decided scenarios retire, the loop stops when nothing is left to learn.
   quietly answering them. `MarkovUsers` varies wording from real utterances at
   zero model cost. `CallableUser` wraps any model.
 - **Judge.** Repeated judging merges binary items by majority, not by mean.
-  `item_agreement(judged, human)` gives per-item kappa against your own labels
+  `item_agreement_rows(judged, human)` gives per-item kappa against your own labels
+  (`item_agreement` — the same as a DataFrame)
   — check it before trusting an item; `pick_threshold` picks the score cut.
 - **Cost of a verdict.** Proving "passes at least 90 %" at 95 % takes 35 clean
   runs in a row; that is the threshold's price, not the scheduler's. A scenario
@@ -242,7 +251,7 @@ and satisfies the condition.
 ## Development
 
 ```bash
-pip install -e .[test]
+pip install '.[all,test]'
 pytest
 ```
 
@@ -254,5 +263,5 @@ gets in:
 
 ```bash
 git archive --format=zip -o download/bitskitten.zip HEAD \
-    __init__.py bandit.py classes.py input.py metrics.py output.py text.py qa
+    __init__.py _deps.py bandit.py classes.py input.py metrics.py output.py text.py qa
 ```

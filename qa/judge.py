@@ -28,14 +28,13 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-import pandas as pd
 
 from .scenario import Run, Scenario, Turn
 
 __all__ = [
     "ChecklistItem", "Checklist", "Judge", "format_transcript", "build_prompt",
     "parse_verdict", "total_score", "merge_verdicts", "verbosity",
-    "cohen_kappa", "item_agreement", "pick_threshold",
+    "cohen_kappa", "item_agreement", "item_agreement_rows", "pick_threshold",
 ]
 
 
@@ -273,11 +272,21 @@ def cohen_kappa(a: Sequence[int], b: Sequence[int]) -> float:
 
 
 def item_agreement(judged: Sequence[Mapping[str, Any]], human: Sequence[Mapping[str, int]],
-                   checklist: Optional[Checklist] = None) -> pd.DataFrame:
+                   checklist: Optional[Checklist] = None):
+    """`item_agreement_rows` as a pandas DataFrame (needs pandas)."""
+    from .._deps import need
+    return need("pandas", "item_agreement").DataFrame(
+        item_agreement_rows(judged, human, checklist),
+        columns=["item", "n", "agree", "kappa", "judge_pass_rate", "human_pass_rate"])
+
+
+def item_agreement_rows(judged: Sequence[Mapping[str, Any]], human: Sequence[Mapping[str, int]],
+                        checklist: Optional[Checklist] = None) -> List[Dict[str, Any]]:
     """Per binary item: how often the judge agrees with a human on the same
     transcripts. ``judged[i]`` is a verdict's ``items`` mapping (or the verdict
     itself), ``human[i]`` maps item id -> 0/1. Pairs where either side is
-    missing or null are skipped. Worst kappa first."""
+    missing or null are skipped. One dict per item, worst kappa first (no
+    kappa first of all)."""
     if len(judged) != len(human):
         raise ValueError("judged and human must be aligned per transcript")
     ids = [i.id for i in checklist.items if i.type == "binary"] if checklist else \
@@ -299,8 +308,7 @@ def item_agreement(judged: Sequence[Mapping[str, Any]], human: Sequence[Mapping[
                      "agree": sum(x == y for x, y in zip(a, b)) / len(a),
                      "kappa": cohen_kappa(a, b),
                      "judge_pass_rate": sum(a) / len(a), "human_pass_rate": sum(b) / len(b)})
-    df = pd.DataFrame(rows, columns=["item", "n", "agree", "kappa", "judge_pass_rate", "human_pass_rate"])
-    return df.sort_values("kappa", na_position="first").reset_index(drop=True)
+    return sorted(rows, key=lambda r: (not math.isnan(r["kappa"]), 0.0 if math.isnan(r["kappa"]) else r["kappa"]))
 
 
 def pick_threshold(scores: Sequence[float], human_pass: Sequence[bool]) -> Tuple[float, float]:
