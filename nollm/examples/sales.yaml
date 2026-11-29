@@ -1,0 +1,108 @@
+# Продажи и лиды: магазин ноутбуков «Пример» (данные выдуманы). Подбор по каталогу → заявка с ветками.
+bot:
+  name: sales
+  persona: {gender: m, formal: true}
+
+llm:
+  mode: auto
+  switch_file: llm_down.flag
+  order: llm_first        # продающий диалог ведёт LLM; бот без LLM — запасной
+  circuit: {failures: 2, cooldown_s: 120}
+
+emergency:
+  banner: "Сейчас я работаю в упрощённом режиме: помогу подобрать ноутбук по параметрам и оформить заявку."
+  unknown: {action: text, text: "Этого я сейчас не подскажу. Могу подобрать ноутбук по задачам и бюджету или передать заявку менеджеру — напишите «заявка»."}
+  functions:
+    compare: {action: form, form: lead, text: "Сравнение моделей сейчас делает менеджер — оставьте контакт, он напишет."}
+    discount: {action: handoff, text: "Про индивидуальную скидку ответит менеджер — передаю разговор."}
+
+skills:
+  - id: small
+    type: phrases
+    lane: small
+    intents:
+      greet: {phrases: [привет, здравствуйте, добрый день], reply: "Здравствуйте!", prefix: true}
+      thanks: {phrases: [спасибо], reply: "Рад помочь!"}
+
+  - id: control
+    type: phrases
+    lane: control
+    intents:
+      human: {phrases: [менеджер, позовите человека, оператор, живой человек], act: handoff, reply: "Подключаю менеджера."}
+
+  - id: llm_topics
+    type: phrases
+    lane: control
+    intents:
+      compare: {phrases: [сравните, сравнить, что лучше, чем отличается, разница между], act: llm}
+      discount: {phrases: [скидку, дайте скидку, торг, дешевле можно], act: llm}
+
+  - id: faq
+    type: faq
+    cards:
+      - {id: delivery, q: Доставка, aliases: [как доставите, сроки доставки, сколько стоит доставка], a: "Доставка по городу — завтра, бесплатно от 50 000 ₽."}
+      - {id: warranty, q: Гарантия, aliases: [гарантийный срок, сколько гарантия], a: "Гарантия — 12 месяцев, на игровые модели — 24."}
+      - {id: credit, q: Рассрочка, aliases: [кредит, оплата частями, можно в рассрочку], a: "Рассрочка 0 % на 6 месяцев на покупки от 30 000 ₽, оформление онлайн за 5 минут."}
+      - {id: tradein, q: Трейд-ин, aliases: [сдать старый ноутбук, обмен старого, trade-in], a: "Старый ноутбук примем в зачёт: оценка по фото в течение дня."}
+
+  - id: catalog
+    type: catalog
+    title: подбору
+    triggers: [подобрать, подберите, нужен ноутбук, хочу ноутбук, какой ноутбук, ищу ноутбук, ноутбук]
+    show: 3
+    then_form: lead
+    item_text: "{name} — {price} ₽, {screen}\", {use}"
+    attributes:
+      use:
+        type: enum
+        name: задачи
+        ask: "Для каких задач нужен ноутбук?"
+        answerability: 0.95
+        values:
+          office: {name: работа и учёба, aliases: [офис, документы, учеба, учёба, работа, для работы]}
+          games: {name: игры, aliases: [игровой, играть, геймерский, гейминг]}
+          design: {name: дизайн и видео, aliases: [монтаж, фотошоп, графика, видео, дизайн]}
+      price:
+        type: number
+        name: цена
+        ask: "На какой бюджет ориентируетесь?"
+        cues: [руб, рублей, бюджет, тысяч, стоит, цена]
+        default_number: true
+        answerability: 0.7
+      screen:
+        type: number
+        name: диагональ
+        cues: [дюйм, дюймов, экран, диагональ]
+      brand:
+        type: enum
+        name: бренд
+        ask: "Есть предпочтения по бренду?"
+        answerability: 0.5
+        values:
+          alfa: {name: Альфа}
+          beta: {name: Бета}
+          gamma: {name: Гамма}
+    items:
+      - {id: a13, name: Альфа Air 13, use: [office], price: 55000, screen: 13.3, brand: alfa}
+      - {id: a15, name: Альфа Work 15, use: [office], price: 68000, screen: 15.6, brand: alfa}
+      - {id: b14, name: Бета Slim 14, use: [office, design], price: 89000, screen: 14, brand: beta}
+      - {id: b16, name: Бета Studio 16, use: [design], price: 145000, screen: 16, brand: beta}
+      - {id: g15, name: Гамма Play 15, use: [games], price: 99000, screen: 15.6, brand: gamma}
+      - {id: g17, name: Гамма Play 17 Pro, use: [games, design], price: 179000, screen: 17.3, brand: gamma}
+      - {id: a14g, name: Альфа Gamer 14, use: [games], price: 119000, screen: 14, brand: alfa}
+      - {id: g13, name: Гамма Book 13, use: [office], price: 42000, screen: 13.3, brand: gamma}
+
+  - id: forms
+    type: form
+    forms:
+      lead:
+        title: заявке
+        start: [заявка, оставить заявку, хочу купить, оформить заказ, свяжитесь со мной]
+        steps:
+          - {slot: name, type: name, ask: "Как к вам обращаться?"}
+          - {slot: phone, type: phone, ask: "Телефон для связи?"}
+          - {slot: b2b, type: yesno, ask: "Покупаете для компании?"}
+          - {slot: company, type: text, ask: "Название компании и ИНН — выставим счёт.", when: "b2b == True"}
+          - {slot: qty, type: number, ask: "Сколько штук нужно?", when: "b2b == True"}
+        done: "Спасибо, {name}! Менеджер позвонит на {phone} в течение 15 минут."
+        done_act: handoff

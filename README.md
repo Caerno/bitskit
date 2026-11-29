@@ -2,8 +2,8 @@
 
 A small toolbox of things I kept re-typing: quick dataset reports, a few plots and
 sklearn-compatible encoders for EDA notebooks; and for LLM agents and bots — memory search on CPU,
-memory as tools, an agent walking a BPMN process, and a regression harness (scenario suites,
-checklist judge, Thompson-sampling scheduler).
+memory as tools, an agent walking a BPMN process, a bot with no LLM for the same jobs, and a regression
+harness for both (scenario suites, checklist judge, Thompson-sampling scheduler).
 
 Nothing here is a framework. Each helper is one function or one class you can read in a minute.
 
@@ -14,6 +14,7 @@ pip install bitskitten            # numpy only: bot regression harness, test sch
 pip install 'bitskitten[ml]'      # + pandas, scikit-learn: encoders, NanFixer, harmonic_scorer
 pip install 'bitskitten[eda]'     # + pandas, matplotlib, seaborn: reports and plots
 pip install 'bitskitten[search]'  # + onnxruntime, tokenizers: memory search for agents
+pip install 'bitskitten[nollm]'   # + PyYAML, PyStemmer: a bot with no LLM, configured by YAML
 pip install 'bitskitten[all]'     # everything
 ```
 
@@ -276,6 +277,45 @@ The code walks a BPMN 2.0 process (Camunda Modeler, bpmn.io); the model only pic
   `=var = "value"`. Inclusive, complex and event-based gateways, multi-instance, compensation and transactions fail at
   load. Timers do not tick: they are outcomes the agent or host reports. Checked on 1,131 Camunda 8 schemas.
 
+## A bot with no LLM
+
+```bash
+pip install 'bitskitten[nollm]'      # PyYAML for configs, PyStemmer for better stems (optional: a cruder stemmer without it)
+```
+
+```python
+from bitskitten.nollm import Bot, Session, examples_dir
+bot = Bot.from_yaml(f"{examples_dir()}/support.yaml")
+step = bot.turn("как вернуть товар?", state=None)        # step.text, step.action, step.slots
+step = bot.turn("хочу оставить заявку", step.memory, llm_up=False)   # the LLM is down: emergency policy
+```
+
+```bash
+python -m bitskitten.nollm.chat support.yaml --down    # talk to it; /down /up drop and raise the LLM
+```
+
+The domain (support, sales, HR, info desk, a psychologist's front desk) is one YAML; five made-up examples ship in
+`examples_dir()`. Skills propose a move, a judge picks one by priority lanes (critical > control > the answer to the
+question in focus > normal > small > fallback), state is JSON kept by the caller.
+- **Skills**: `faq` (cards "question → answer": BM25 on stems + character n-grams, answers on two signals, else asks
+  which card or passes), `catalog` (conditions from the reply — values, "up to 80 thousand", "not …", "A or B" — the
+  most informative question next, and what blocks a match when nothing fits), `form` (steps with typed slots, `when:`
+  branches, skip, cancel), `phrases` (intents; a crisis phrase overrides everything), `reflect` (reflective listening).
+- **LLM down**: by the caller (`llm_up=False`), by config, by a switch file next to it, or by a circuit breaker
+  (N failures in a row → cooldown). `emergency:` says what each LLM function does then: serve, close, hand off, a text
+  or a form. `Gateway(bot, llm_fn)` joins it with an LLM bot: the bot first, or the LLM first and the bot as a fallback.
+- **Entry point** for a cloud function or HTTP: `bitskitten.nollm.handler.handler`, config in `$BITSKITTEN_NOLLM_CONF`.
+
+The same work as the LLM side, done another way — and wired to it:
+- `Cards.from_skill(bot.skill["faq"])` puts the bot's reference behind the search interface of `bitskitten.search.Index`:
+  `MemoryTools(cards)` gives an LLM agent the same knowledge with no ONNX model; `cards.records()` are `{id, text, meta}`
+  records for `Index`.
+- `run_process(..., delegate=as_delegate(bot))`: BPMN steps marked with extension property `executor = nollm` are done
+  by the bot with no LLM call; what it cannot close (asks back, hands off, no outcome) goes to the LLM agent.
+- `Session(bot)` is a bot for `bitskitten.qa`: the same scenarios test the LLM agent and the bot.
+- `Bot(conf, log="usage.jsonl")` writes a `bot_turn` line per turn; `python -m bitskitten.llm.report` counts them next to
+  searches, LLM turns and process steps.
+
 ## Code graph
 
 ```bash
@@ -355,5 +395,5 @@ gets in:
 ```bash
 git archive --format=zip -o download/bitskitten.zip HEAD \
     __init__.py _deps.py _sink.py bandit.py classes.py codegraph.py input.py metrics.py output.py text.py \
-    qa search llm process/__init__.py process/bpmn.py process/examples/*.bpmn process/examples/*.md
+    qa search llm nollm process/__init__.py process/bpmn.py process/examples/*.bpmn process/examples/*.md
 ```

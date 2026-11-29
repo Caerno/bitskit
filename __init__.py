@@ -6,16 +6,17 @@
     from bitskitten.llm import MemoryTools, run_anthropic           # numpy only: memory tools for LLM agents
     from bitskitten.process import load, Run, run_process           # numpy only: an agent walking a BPMN process
     from bitskitten.search import Index, fetch_model                # pip install 'bitskitten[search]'
+    from bitskitten.nollm import Bot, Cards, as_delegate             # a bot with no LLM; 'bitskitten[nollm]' for YAML configs
 
 One distribution, independent parts: a name is imported only when you use it, so `import bitskitten` and the
-light parts (qa, bandit, metrics, input, llm, process, codegraph) do not load pandas, scikit-learn or matplotlib. A part whose extra is
+light parts (qa, bandit, metrics, input, llm, process, codegraph, nollm) do not load pandas, scikit-learn or matplotlib. A part whose extra is
 not installed says which one to install. Submodules stay importable on their own (`from bitskitten import output`).
 '''
 import importlib
 
 from ._deps import hint as _hint
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
@@ -30,7 +31,7 @@ _EXPORTS = {
     "MemoryTools": "llm", "run_anthropic": "llm", "run_openai": "llm",
     "load_process": "process", "Run": "process", "run_process": "process",
 }
-_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph"}
+_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph", "nollm"}
 
 __all__ = list(_EXPORTS)
 

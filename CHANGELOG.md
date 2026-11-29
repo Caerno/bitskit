@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 — 2026-11-29
+
+`bitskitten.nollm` (`[nollm]`: PyYAML, PyStemmer): a bot with no LLM at run time, from a project that was never published
+(nollmbot) — skills (reference cards, catalog matching, forms, phrases, reflective listening), a judge by priority lanes,
+an emergency policy for LLM functions while the LLM is down, `Gateway` with an LLM bot, a cloud-function handler, five
+example configs. Works without PyStemmer (cruder stems).
+
+Shared contracts with the LLM side:
+- `Cards`: the bot's reference behind the search interface of `search.Index` (`search` / `get` / `add` / `remove`), so
+  `llm.MemoryTools` works over it with no model; `records()` gives `{id, text, meta}`.
+- `as_delegate(bot)`: the bot as the executor of BPMN steps in `process.run_process`; what it cannot close goes on to
+  the LLM agent or another delegate.
+- `Bot(log=...)` / `Session(..., session=...)`: a `bot_turn` usage-log line per turn; `llm.report` shows bot turns,
+  their actions and turns with the LLM down.
+
 ## 0.6.0 — 2026-11-29
 
 Parts for LLM agents, from a package that was never published (memkitten). All of them work on numpy alone except

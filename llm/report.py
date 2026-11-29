@@ -23,10 +23,12 @@ def _med(xs): return statistics.median(xs) if xs else None
 
 
 def summary(records, price=None):
-    """records: log dicts. Search lines (type "search", or no type: older logs) and "turn" lines are counted apart."""
+    """records: log dicts. Search lines (type "search", or no type: older logs), "turn" lines (LLM turns with memory tools),
+    "step" lines (process steps) and "bot_turn" lines (the no-LLM bot) are counted apart."""
     s = [r for r in records if r.get("type", "search") == "search"]
     t = [r for r in records if r.get("type") == "turn"]
     st = [r for r in records if r.get("type") == "step"]
+    bt = [r for r in records if r.get("type") == "bot_turn"]
     seen, repeats = defaultdict(set), 0
     for r in s:  # the same query text twice in one session (page 2 of it is not a repeat)
         q = re.sub(r"\s+", " ", (r.get("query") or "").lower()).strip()
@@ -66,6 +68,11 @@ def summary(records, price=None):
                         "repeated_in_run": sum(c - 1 for c in Counter((r.get("run") or r.get("session"), r.get("node")) for r in st).values() if c > 1),
                         "outcomes": Counter(f"{r.get('name')} → {r.get('outcome')}" for r in st).most_common(8),
                         "llm_in": S("llm_in"), "llm_out": S("llm_out"), "llm_steps": S("llm_steps")}
+    if bt:
+        out["bot"] = {"turns": len(bt), "sessions": len({r.get("session") for r in bt}),
+                      "actions": dict(Counter(r.get("action") for r in bt).most_common()),
+                      "llm_down_turns": sum(any(x == "llm_down" for x in r.get("signals") or []) for r in bt),
+                      "emergency_turns": sum(any(x.split(":")[0] == "emergency" for x in r.get("signals") or []) for r in bt)}
     return out
 
 
@@ -92,6 +99,10 @@ def render(d, title=None):
         L.append(f"process steps {s['n']} in {s['processes']} runs, by {s['by']}; same step again within a run: {s['repeated_in_run']}; "
                  f"LLM for steps: {s['llm_steps']} calls, in {s['llm_in']}, out {s['llm_out']}")
         L.append("  most frequent: " + "; ".join(f"{k} ×{v}" for k, v in s["outcomes"]))
+    b = d.get("bot")
+    if b:
+        L.append(f"no-LLM bot turns {b['turns']} in {b['sessions']} sessions: {b['actions']}; with the LLM down {b['llm_down_turns']}, "
+                 f"emergency policy applied in {b['emergency_turns']}")
     return "\n".join(L)
 
 

@@ -1,0 +1,94 @@
+# Информационный бот: культурный центр «Пример» (данные выдуманы). Справка + афиша с подбором + запись.
+bot:
+  name: info
+  persona: {gender: n, formal: true}
+
+llm:
+  mode: none          # LLM нет вовсе: бот работает один, «функции LLM» закрыты, баннера нет
+
+emergency:
+  unknown: {action: text, text: "Этого я не знаю. Спросите про часы работы, адрес, цены или афишу — или позвоните 8 800 000-00-01."}
+
+skills:
+  - id: small
+    type: phrases
+    lane: small
+    intents:
+      greet: {phrases: [привет, здравствуйте, добрый день], reply: "Здравствуйте! Это справочная культурного центра.", prefix: true}
+      thanks: {phrases: [спасибо], reply: "Пожалуйста!"}
+
+  - id: faq
+    type: faq
+    cards:
+      - {id: hours, q: Часы работы, aliases: [когда открыто, режим работы, во сколько закрываетесь, работаете в понедельник, выходной день],
+         a: "Вторник–воскресенье с 10:00 до 21:00, понедельник — выходной."}
+      - {id: address, q: Адрес и как добраться, aliases: [где находитесь, как доехать, адрес, метро рядом],
+         a: "ул. Примерная, 1 — 5 минут пешком от станции «Центральная»."}
+      - {id: tickets, q: Цены на билеты, aliases: [сколько стоит билет, стоимость входа, льготы, бесплатный вход],
+         a: "Вход в залы — 300 ₽, студентам и пенсионерам — 150 ₽, детям до 7 лет бесплатно. Цены событий — в афише."}
+      - {id: parking, q: Парковка, aliases: [где поставить машину, есть ли парковка],
+         a: "Бесплатная парковка на 40 мест со стороны двора."}
+      - {id: wifi, q: Wi-Fi, aliases: [вайфай, интернет, пароль от wifi], a: "Сеть «Primer-Guest», без пароля."}
+      - {id: access, q: Доступная среда, aliases: [коляска, пандус, лифт, инвалид],
+         a: "Есть пандус у главного входа и лифт на все этажи."}
+
+  - id: events
+    type: catalog
+    title: афише
+    triggers: [афиша, какие мероприятия, что у вас идёт, куда сходить, события, мероприятия]
+    show: 3
+    then_form: signup
+    item_text: "{name} — {day}, {time}, {kind}, {price} ₽"
+    attributes:
+      day:
+        type: enum
+        name: день
+        ask: "В какой день удобно?"
+        answerability: 0.9
+        values:
+          sat: {name: суббота, aliases: [в субботу, субботу]}
+          sun: {name: воскресенье, aliases: [в воскресенье]}
+          fri: {name: пятница, aliases: [в пятницу, пятницу]}
+          wed: {name: среда, aliases: [в среду, среду]}
+      audience:
+        type: enum
+        name: для кого
+        ask: "Для взрослых или для детей?"
+        answerability: 0.95
+        values:
+          kids: {name: для детей, aliases: [ребенок, ребёнка, дети, детский, детей, сына, дочь, с ребёнком]}
+          adults: {name: для взрослых, aliases: [взрослые, взрослых, взрослый]}
+      kind:
+        type: enum
+        name: формат
+        ask: "Какой формат интереснее?"
+        answerability: 0.8
+        values:
+          lecture: {name: лекция, aliases: [лекции, лекцию]}
+          workshop: {name: мастер-класс, aliases: [мастер класс, мастеркласс, мастер-классы]}
+          film: {name: кино, aliases: [фильм, кинопоказ]}
+      price:
+        type: number
+        name: цена
+        cues: [руб, рублей, стоит, цена, бюджет]
+        default_number: true
+    items:
+      - {id: e1, name: Лекция об истории города, day: sat, time: "12:00", audience: adults, kind: lecture, price: 300}
+      - {id: e2, name: Мастер-класс по керамике, day: sat, time: "15:00", audience: adults, kind: workshop, price: 1200}
+      - {id: e3, name: Детский мастер-класс «Бумажный город», day: sat, time: "11:00", audience: kids, kind: workshop, price: 500}
+      - {id: e4, name: Мультфильмы в кинозале, day: sun, time: "12:00", audience: kids, kind: film, price: 200}
+      - {id: e5, name: Киноклуб, day: fri, time: "19:00", audience: adults, kind: film, price: 0}
+      - {id: e6, name: Лекция о современном искусстве, day: wed, time: "19:00", audience: adults, kind: lecture, price: 400}
+      - {id: e7, name: Семейная лекция о космосе, day: sun, time: "14:00", audience: [kids, adults], kind: lecture, price: 250}
+
+  - id: forms
+    type: form
+    forms:
+      signup:
+        title: записи
+        start: [записаться, запишите меня, хочу записаться]
+        steps:
+          - {slot: item, type: text, ask: "На какое мероприятие записать?"}
+          - {slot: people, type: number, ask: "Сколько человек придёт?"}
+          - {slot: phone, type: phone, ask: "Телефон для подтверждения?"}
+        done: "Записали: {item}, {people} чел. Подтверждение придёт СМС на {phone}."

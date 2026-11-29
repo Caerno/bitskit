@@ -1,0 +1,138 @@
+# HR-бот компании «Пример» (данные выдуманы): справка для сотрудников, вакансии для кандидатов, заявки.
+bot:
+  name: hr
+  persona: {gender: f, formal: true}
+
+llm:
+  mode: auto
+  switch_file: llm_down.flag
+  order: cascade
+
+emergency:
+  banner: "Сейчас я работаю в упрощённом режиме: отвечаю на частые вопросы, показываю вакансии и принимаю заявки."
+  unknown: {action: handoff, text: "Передам вопрос HR-специалисту — ответят в течение рабочего дня."}
+  functions:
+    salary_talk: {action: handoff, text: "Вопросы о зарплате и пересмотре — к HR-партнёру лично, передаю."}
+    interview_prep: {action: close, text: "Подготовка к собеседованию сейчас недоступна — загляните позже."}
+
+skills:
+  - id: small
+    type: phrases
+    lane: small
+    intents:
+      greet: {phrases: [привет, здравствуйте, добрый день], reply: "Здравствуйте!", prefix: true}
+      thanks: {phrases: [спасибо], reply: "Пожалуйста!"}
+
+  - id: control
+    type: phrases
+    lane: control
+    intents:
+      human: {phrases: [hr, эйчар, позовите человека, живой человек, специалист], act: handoff, reply: "Подключаю HR-специалиста."}
+
+  - id: llm_topics
+    type: phrases
+    lane: control
+    intents:
+      salary_talk: {phrases: [повышение зарплаты, пересмотр зарплаты, хочу больше получать], act: llm}
+      interview_prep: {phrases: [подготовиться к собеседованию, какие вопросы на собеседовании], act: llm}
+
+  - id: faq
+    type: faq
+    cards:
+      - {id: vacation, q: Как оформить отпуск, aliases: [отпуск, взять отпуск, заявление на отпуск, сколько дней отпуска],
+         a: "28 календарных дней в год. Заявление — за 2 недели через портал или здесь: напишите «заявка на отпуск»."}
+      - {id: sick, q: Больничный, aliases: [заболел, больничный лист, болею, что делать если заболел],
+         a: "Сообщите руководителю в первый день и пришлите номер электронного больничного в HR после закрытия."}
+      - {id: dms, q: ДМС, aliases: [медицинская страховка, страховка, полис дмс, стоматология по дмс],
+         a: "ДМС действует после испытательного срока, стоматология включена. Полис — в личном кабинете страховой."}
+      - {id: payday, q: Дни выплаты зарплаты, aliases: [когда зарплата, аванс, когда придут деньги, дни выплат],
+         a: "Аванс — 25-го, зарплата — 10-го числа. Если день выпал на выходной — накануне."}
+      - {id: ndfl, q: Справка 2-НДФЛ, aliases: [справка о доходах, справка с работы, 2 ндфл],
+         a: "Заказать на портале в разделе «Справки», готовность — 3 рабочих дня."}
+      - {id: probation, q: Испытательный срок, aliases: [сколько длится испытательный, испытательный срок],
+         a: "Три месяца; зарплата на испытательном не меньше, чем после него."}
+
+  - id: vacancies
+    type: catalog
+    title: вакансиям
+    triggers: [вакансии, вакансия, какие вакансии, ищу работу, работа у вас, открытые позиции]
+    show: 3
+    then_form: apply
+    item_text: "{name} — {city}, {format}, до {salary} ₽"
+    attributes:
+      area:
+        type: enum
+        name: направление
+        ask: "Какое направление интересно?"
+        answerability: 0.95
+        values:
+          dev: {name: разработка, aliases: [разработчик, программист, backend, frontend, python]}
+          analytics: {name: аналитика, aliases: [аналитик, данные, data]}
+          sales: {name: продажи, aliases: [продажник, менеджер по продажам]}
+          support: {name: поддержка, aliases: [оператор поддержки, саппорт]}
+      city:
+        type: enum
+        name: город
+        ask: "В каком городе?"
+        answerability: 0.9
+        values:
+          msk: {name: Москва, aliases: [мск, москве]}
+          spb: {name: Санкт-Петербург, aliases: [спб, питер, петербург, питере]}
+          kzn: {name: Казань, aliases: [казани]}
+      format:
+        type: enum
+        name: формат
+        ask: "Офис, гибрид или удалённо?"
+        answerability: 0.9
+        values:
+          office: {name: офис, aliases: [в офисе, офисе]}
+          hybrid: {name: гибрид, aliases: [гибридный, гибридно]}
+          remote: {name: удалённо, aliases: [удаленно, удалёнка, удаленка, удаленная, из дома]}
+      level:
+        type: enum
+        name: уровень
+        ask: "Какой уровень — стажёр, джун, мидл или сеньор?"
+        answerability: 0.8
+        values:
+          intern: {name: стажёр, aliases: [стажер, стажировка, без опыта]}
+          junior: {name: джун, aliases: [junior, младший]}
+          middle: {name: мидл, aliases: [middle]}
+          senior: {name: сеньор, aliases: [senior, ведущий, старший]}
+      salary:
+        type: number
+        name: зарплата
+        cues: [зарплата, зп, тысяч, руб, оклад]
+        default_number: true
+        bare: ge          # «150 тысяч» без «от/до» = хочу не меньше
+    items:
+      - {id: v1, name: Python-разработчик, area: dev, city: msk, format: hybrid, level: middle, salary: 250000}
+      - {id: v2, name: Стажёр-разработчик, area: dev, city: kzn, format: office, level: intern, salary: 60000}
+      - {id: v3, name: Frontend-разработчик, area: dev, city: spb, format: remote, level: senior, salary: 350000}
+      - {id: v4, name: Аналитик данных, area: analytics, city: msk, format: remote, level: junior, salary: 120000}
+      - {id: v5, name: Продуктовый аналитик, area: analytics, city: spb, format: hybrid, level: middle, salary: 220000}
+      - {id: v6, name: Менеджер по продажам, area: sales, city: msk, format: office, level: junior, salary: 100000}
+      - {id: v7, name: Оператор поддержки, area: support, city: kzn, format: remote, level: intern, salary: 55000}
+      - {id: v8, name: Руководитель продаж, area: sales, city: msk, format: office, level: senior, salary: 300000}
+
+  - id: forms
+    type: form
+    forms:
+      apply:
+        title: отклику
+        start: [откликнуться, отправить резюме, хочу откликнуться]
+        steps:
+          - {slot: item, type: text, ask: "На какую вакансию откликаетесь?"}
+          - {slot: name, type: name, ask: "Как вас зовут?"}
+          - {slot: contact, type: contact, ask: "Телефон или почта для связи?"}
+          - {slot: resume, type: text, ask: "Ссылка на резюме (или «пропустить»).", optional: true}
+        done: "Спасибо, {name}! Отклик на «{item}» передан рекрутеру, ответим на {contact} в течение 3 рабочих дней."
+        done_act: handoff
+      vacation:
+        title: заявке на отпуск
+        start: [заявка на отпуск, оформить отпуск, хочу в отпуск]
+        steps:
+          - {slot: kind, type: choice, ask: "Какой отпуск?", options: {annual: [ежегодный, основной], unpaid: [за свой счёт, без сохранения], study: [учебный]}}
+          - {slot: dates, type: date, ask: "С какой даты и по какую? Например: с 10.12 по 20.12."}
+          - {slot: email, type: email, ask: "Рабочая почта — пришлём заявление на подпись."}
+        done: "Заявка принята: {dates}. Заявление придёт на {email}."
+        done_act: done
