@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Defs_answer_from_memory" targetNamespace="http://bpmn.io/schema/bpmn" exporter="memkitten examples" exporterVersion="1">
+  <bpmn:collaboration id="Collab_answer_from_memory">
+    <bpmn:participant id="Pool_answer_from_memory" name="Answer a question from team memory" processRef="answer_from_memory" />
+  </bpmn:collaboration>
+  <bpmn:process id="answer_from_memory" name="Answer a question from team memory" isExecutable="true">
+    <bpmn:extensionElements><zeebe:properties><zeebe:property name="instruction" value="answer-from-memory.md" /></zeebe:properties></bpmn:extensionElements>
+    <bpmn:laneSet id="Lanes_answer_from_memory">
+      <bpmn:lane id="Lane_0" name="Agent"><bpmn:flowNodeRef>start</bpmn:flowNodeRef><bpmn:flowNodeRef>m_understand</bpmn:flowNodeRef><bpmn:flowNodeRef>understand</bpmn:flowNodeRef><bpmn:flowNodeRef>g_clear</bpmn:flowNodeRef><bpmn:flowNodeRef>search</bpmn:flowNodeRef><bpmn:flowNodeRef>g_found</bpmn:flowNodeRef><bpmn:flowNodeRef>answer</bpmn:flowNodeRef><bpmn:flowNodeRef>end_answered</bpmn:flowNodeRef><bpmn:flowNodeRef>no_answer</bpmn:flowNodeRef><bpmn:flowNodeRef>end_unknown</bpmn:flowNodeRef></bpmn:lane>
+      <bpmn:lane id="Lane_1" name="User"><bpmn:flowNodeRef>clarify</bpmn:flowNodeRef></bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="start" name="Question received"><bpmn:outgoing>q1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:exclusiveGateway id="m_understand" name=""><bpmn:incoming>q1</bpmn:incoming><bpmn:incoming>q3</bpmn:incoming><bpmn:outgoing>q1m</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="understand" name="Understand the question"><bpmn:incoming>q1m</bpmn:incoming><bpmn:outgoing>q2</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="g_clear" name="Clear enough?" default="q_clear"><bpmn:incoming>q2</bpmn:incoming><bpmn:outgoing>q_clear</bpmn:outgoing><bpmn:outgoing>q_unclear</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:userTask id="clarify" name="Clarify the question"><bpmn:extensionElements><zeebe:userTask /></bpmn:extensionElements><bpmn:incoming>q_unclear</bpmn:incoming><bpmn:outgoing>q3</bpmn:outgoing></bpmn:userTask>
+    <bpmn:task id="search" name="Search memory"><bpmn:extensionElements><zeebe:properties><zeebe:property name="tools" value="memory_search, memory_get" /></zeebe:properties></bpmn:extensionElements><bpmn:incoming>q_clear</bpmn:incoming><bpmn:outgoing>q4</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="g_found" name="Found?"><bpmn:incoming>q4</bpmn:incoming><bpmn:outgoing>q_found</bpmn:outgoing><bpmn:outgoing>q_none</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="answer" name="Answer with sources"><bpmn:incoming>q_found</bpmn:incoming><bpmn:outgoing>q5</bpmn:outgoing></bpmn:task>
+    <bpmn:endEvent id="end_answered" name="Answered"><bpmn:incoming>q5</bpmn:incoming></bpmn:endEvent>
+    <bpmn:task id="no_answer" name="Say it is not in memory"><bpmn:incoming>q_none</bpmn:incoming><bpmn:outgoing>q6</bpmn:outgoing></bpmn:task>
+    <bpmn:endEvent id="end_unknown" name="Not in memory"><bpmn:incoming>q6</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="q1" sourceRef="start" targetRef="m_understand" />
+    <bpmn:sequenceFlow id="q1m" sourceRef="m_understand" targetRef="understand" />
+    <bpmn:sequenceFlow id="q2" sourceRef="understand" targetRef="g_clear" />
+    <bpmn:sequenceFlow id="q_clear" name="clear" sourceRef="g_clear" targetRef="search" />
+    <bpmn:sequenceFlow id="q_unclear" name="unclear" sourceRef="g_clear" targetRef="clarify"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=clarity = "unclear"</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="q3" sourceRef="clarify" targetRef="m_understand" />
+    <bpmn:sequenceFlow id="q4" sourceRef="search" targetRef="g_found" />
+    <bpmn:sequenceFlow id="q_found" name="found" sourceRef="g_found" targetRef="answer"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=found = "found"</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="q_none" name="not found" sourceRef="g_found" targetRef="no_answer"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=found = "not found"</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="q5" sourceRef="answer" targetRef="end_answered" />
+    <bpmn:sequenceFlow id="q6" sourceRef="no_answer" targetRef="end_unknown" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_answer_from_memory">
+    <bpmndi:BPMNPlane id="Plane_answer_from_memory" bpmnElement="Collab_answer_from_memory">
+      <bpmndi:BPMNShape id="Pool_answer_from_memory_di" bpmnElement="Pool_answer_from_memory" isHorizontal="true"><dc:Bounds x="100" y="80" width="1450" height="520" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true"><dc:Bounds x="130" y="80" width="1420" height="260" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true"><dc:Bounds x="130" y="340" width="1420" height="260" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="216" y="132" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="186" y="172" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="m_understand_di" bpmnElement="m_understand"><dc:Bounds x="361" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="331" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="understand_di" bpmnElement="understand"><dc:Bounds x="440" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="g_clear_di" bpmnElement="g_clear"><dc:Bounds x="625" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="595" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="clarify_di" bpmnElement="clarify"><dc:Bounds x="600" y="370" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="search_di" bpmnElement="search"><dc:Bounds x="760" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="g_found_di" bpmnElement="g_found"><dc:Bounds x="945" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="915" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="answer_di" bpmnElement="answer"><dc:Bounds x="1080" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_answered_di" bpmnElement="end_answered"><dc:Bounds x="1272" y="132" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1242" y="172" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="no_answer_di" bpmnElement="no_answer"><dc:Bounds x="1080" y="205" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_unknown_di" bpmnElement="end_unknown"><dc:Bounds x="1272" y="227" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1242" y="267" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="q1_di" bpmnElement="q1"><di:waypoint x="252" y="150" /><di:waypoint x="361" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q1m_di" bpmnElement="q1m"><di:waypoint x="411" y="150" /><di:waypoint x="440" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q2_di" bpmnElement="q2"><di:waypoint x="540" y="150" /><di:waypoint x="625" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q_clear_di" bpmnElement="q_clear"><di:waypoint x="675" y="150" /><di:waypoint x="760" y="150" /><bpmndi:BPMNLabel><dc:Bounds x="681" y="128" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q_unclear_di" bpmnElement="q_unclear"><di:waypoint x="650" y="175" /><di:waypoint x="650" y="370" /><bpmndi:BPMNLabel><dc:Bounds x="656" y="262" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q3_di" bpmnElement="q3"><di:waypoint x="600" y="410" /><di:waypoint x="386" y="410" /><di:waypoint x="386" y="175" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q4_di" bpmnElement="q4"><di:waypoint x="860" y="150" /><di:waypoint x="945" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q_found_di" bpmnElement="q_found"><di:waypoint x="995" y="150" /><di:waypoint x="1080" y="150" /><bpmndi:BPMNLabel><dc:Bounds x="1001" y="128" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q_none_di" bpmnElement="q_none"><di:waypoint x="970" y="175" /><di:waypoint x="970" y="245" /><di:waypoint x="1080" y="245" /><bpmndi:BPMNLabel><dc:Bounds x="976" y="200" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q5_di" bpmnElement="q5"><di:waypoint x="1180" y="150" /><di:waypoint x="1272" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="q6_di" bpmnElement="q6"><di:waypoint x="1180" y="245" /><di:waypoint x="1272" y="245" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

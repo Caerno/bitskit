@@ -19,12 +19,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[all,test]'
+      - run: echo "BITSKITTEN_MODEL=$(python -c 'from bitskitten.search import fetch_model; print(fetch_model())')" >> "$GITHUB_ENV"
       - run: pytest -q
         env:
           MPLBACKEND: Agg
 
   base:
-    # numpy only: the light parts must import and work without pandas, scikit-learn, matplotlib
+    # numpy only: the light parts must import and work without pandas, scikit-learn, matplotlib, onnxruntime
     runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.9
     strategy:
       fail-fast: false
@@ -36,4 +37,4 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[test]'
-      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py
+      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py

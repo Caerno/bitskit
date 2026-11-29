@@ -3,7 +3,7 @@ import subprocess, sys, textwrap
 
 BLOCK = textwrap.dedent('''
     import sys, importlib.abc
-    HEAVY = {"pandas", "sklearn", "matplotlib", "seaborn", "jinja2", "scipy"}
+    HEAVY = {"pandas", "sklearn", "matplotlib", "seaborn", "jinja2", "scipy", "onnxruntime", "tokenizers"}
     class Block(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):
             if name.split(".")[0] in HEAVY:
@@ -27,7 +27,14 @@ def test_light_parts_without_heavy_dependencies():
         s.update("a", True)
         assert s.rows()[0]["scenario"] in ("a", "b")
         assert harmonic_score([0, 1, 1], [0, 1, 1]) == 1.0
-        print(sorted(m for m in sys.modules if m.split(".")[0] in ("pandas", "sklearn", "matplotlib")))
+        from bitskitten.llm import MemoryTools, run_anthropic, run_openai
+        from bitskitten.process import load, Run, run_process, examples_dir
+        from bitskitten.search import Index, chunk, fetch_model
+        from bitskitten.codegraph import build
+        import os
+        run = Run(load(os.path.join(examples_dir(), "answer-from-memory.bpmn")))
+        assert run.status == "running" and run.active()
+        print(sorted(m for m in sys.modules if m.split(".")[0] in ("pandas", "sklearn", "matplotlib", "onnxruntime", "tokenizers")))
     ''')
     assert out.strip() == "[]"
 
@@ -44,9 +51,14 @@ def test_heavy_part_names_its_extra():
             else:
                 raise SystemExit(f"{name} imported with its dependency blocked")
         try:
+            from bitskitten.search.encoder import Encoder
+            Encoder("no-such-dir")
+        except ImportError as e:
+            assert "bitskitten[search]" in str(e), str(e); print("ok encoder")
+        try:
             from bitskitten import ThompsonScheduler
             ThompsonScheduler(["a"]).report()
         except ImportError as e:
             assert "pandas" in str(e); print("ok report")
     ''')
-    assert out.split() == ["ok", "NanFixer", "ok", "informer", "ok", "harmonic_scorer", "ok", "report"]
+    assert out.split() == ["ok", "NanFixer", "ok", "informer", "ok", "harmonic_scorer", "ok", "encoder", "ok", "report"]

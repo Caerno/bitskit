@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 — 2026-11-29
+
+Parts for LLM agents, from a package that was never published (memkitten). All of them work on numpy alone except
+the encoder.
+
+- `bitskitten.search` (`[search]`: onnxruntime, tokenizers): `Index` — hybrid ONNX encoder + BM25 search over records,
+  chunks of long records, paging, abstain, `add` / `get` / `remove`, JSONL usage log. `fetch_model()` downloads the default
+  encoder (rubert-mini-retriever by sergeyzh, MIT, ONNX int8) at a pinned revision, sha256-checked. See NOTICE.
+- `bitskitten.llm`: `MemoryTools` (memory_search / memory_get / memory_remember for the Anthropic Messages API and
+  OpenAI-compatible APIs), `run_anthropic`, `run_openai` loops over your own `send`; `python -m bitskitten.llm.report`.
+- `bitskitten.process`: an agent walking a BPMN 2.0 process; `load`, `Run`, `run_process`, `ProcessTools`, `Toolbox`;
+  two example processes (`examples_dir()`). `Run.status`, `Run.history`, `Run.ended`, `Run.run_id`.
+- `bitskitten.codegraph`: a Python package's definitions and imports / defines / inherits / calls edges via `ast`.
+- Formats you store: `Run.state()` and every log line carry `"v": 1`; `Run.from_state` refuses another version
+  (a state without `v` is read as v1).
+
 ## 0.5.0 — 2026-11-29
 
 Heavy dependencies move to extras; each part loads them only when used.

@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Defs_bug_fix" targetNamespace="http://bpmn.io/schema/bpmn" exporter="memkitten examples" exporterVersion="1">
+  <bpmn:collaboration id="Collab_bug_fix">
+    <bpmn:participant id="Pool_bug_fix" name="Fix a reported bug" processRef="bug_fix" />
+  </bpmn:collaboration>
+  <bpmn:process id="bug_fix" name="Fix a reported bug" isExecutable="true">
+    <bpmn:extensionElements><zeebe:properties><zeebe:property name="instruction" value="bug-fix.md" /></zeebe:properties></bpmn:extensionElements>
+    <bpmn:laneSet id="Lanes_bug_fix">
+      <bpmn:lane id="Lane_0" name="Agent"><bpmn:flowNodeRef>start</bpmn:flowNodeRef><bpmn:flowNodeRef>m_repro</bpmn:flowNodeRef><bpmn:flowNodeRef>reproduce</bpmn:flowNodeRef><bpmn:flowNodeRef>g_repro</bpmn:flowNodeRef><bpmn:flowNodeRef>ask</bpmn:flowNodeRef><bpmn:flowNodeRef>ask_timer</bpmn:flowNodeRef><bpmn:flowNodeRef>end_closed</bpmn:flowNodeRef><bpmn:flowNodeRef>cause</bpmn:flowNodeRef><bpmn:flowNodeRef>m_fix</bpmn:flowNodeRef><bpmn:flowNodeRef>fix</bpmn:flowNodeRef><bpmn:flowNodeRef>fork</bpmn:flowNodeRef><bpmn:flowNodeRef>lesson</bpmn:flowNodeRef><bpmn:flowNodeRef>deploy</bpmn:flowNodeRef><bpmn:flowNodeRef>deploy_err</bpmn:flowNodeRef><bpmn:flowNodeRef>join</bpmn:flowNodeRef><bpmn:flowNodeRef>end_fixed</bpmn:flowNodeRef><bpmn:flowNodeRef>rollback</bpmn:flowNodeRef><bpmn:flowNodeRef>end_rolled</bpmn:flowNodeRef></bpmn:lane>
+      <bpmn:lane id="Lane_1" name="Reviewer"><bpmn:flowNodeRef>review</bpmn:flowNodeRef><bpmn:flowNodeRef>g_verdict</bpmn:flowNodeRef></bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="start" name="Bug reported"><bpmn:outgoing>f1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:exclusiveGateway id="m_repro" name=""><bpmn:incoming>f1</bpmn:incoming><bpmn:incoming>f5</bpmn:incoming><bpmn:outgoing>f1m</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="reproduce" name="Reproduce"><bpmn:incoming>f1m</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="g_repro" name="Reproduced?"><bpmn:incoming>f2</bpmn:incoming><bpmn:outgoing>f3</bpmn:outgoing><bpmn:outgoing>f4</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:sendTask id="ask" name="Ask the reporter"><bpmn:incoming>f4</bpmn:incoming><bpmn:outgoing>f5</bpmn:outgoing></bpmn:sendTask>
+    <bpmn:boundaryEvent id="ask_timer" name="No reply in 3 days" attachedToRef="ask"><bpmn:outgoing>f6</bpmn:outgoing><bpmn:timerEventDefinition id="ask_timer_def"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P3D</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>
+    <bpmn:endEvent id="end_closed" name="Closed: not reproduced"><bpmn:incoming>f6</bpmn:incoming></bpmn:endEvent>
+    <bpmn:task id="cause" name="Find the cause"><bpmn:extensionElements><zeebe:properties><zeebe:property name="tools" value="memory_search, memory_get" /></zeebe:properties></bpmn:extensionElements><bpmn:incoming>f3</bpmn:incoming><bpmn:outgoing>f7</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="m_fix" name=""><bpmn:incoming>f7</bpmn:incoming><bpmn:incoming>f11</bpmn:incoming><bpmn:outgoing>f7m</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="fix" name="Fix and add a test"><bpmn:incoming>f7m</bpmn:incoming><bpmn:outgoing>f8</bpmn:outgoing></bpmn:task>
+    <bpmn:userTask id="review" name="Review the fix"><bpmn:extensionElements><zeebe:userTask /><zeebe:properties><zeebe:property name="instruction" value="bug-fix.md#Review checklist" /></zeebe:properties></bpmn:extensionElements><bpmn:incoming>f8</bpmn:incoming><bpmn:outgoing>f9</bpmn:outgoing></bpmn:userTask>
+    <bpmn:exclusiveGateway id="g_verdict" name="Verdict"><bpmn:incoming>f9</bpmn:incoming><bpmn:outgoing>f10</bpmn:outgoing><bpmn:outgoing>f11</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:parallelGateway id="fork" name=""><bpmn:incoming>f10</bpmn:incoming><bpmn:outgoing>f12</bpmn:outgoing><bpmn:outgoing>f13</bpmn:outgoing></bpmn:parallelGateway>
+    <bpmn:task id="lesson" name="Record the lesson"><bpmn:documentation>Save what was learned with memory_remember.</bpmn:documentation><bpmn:extensionElements><zeebe:properties><zeebe:property name="tools" value="memory_remember" /></zeebe:properties></bpmn:extensionElements><bpmn:incoming>f12</bpmn:incoming><bpmn:outgoing>f14</bpmn:outgoing></bpmn:task>
+    <bpmn:serviceTask id="deploy" name="Deploy"><bpmn:extensionElements><zeebe:taskDefinition type="deploy" /></bpmn:extensionElements><bpmn:incoming>f13</bpmn:incoming><bpmn:outgoing>f15</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:boundaryEvent id="deploy_err" name="Deploy failed" attachedToRef="deploy"><bpmn:outgoing>f17</bpmn:outgoing><bpmn:errorEventDefinition id="deploy_err_def" /></bpmn:boundaryEvent>
+    <bpmn:parallelGateway id="join" name=""><bpmn:incoming>f14</bpmn:incoming><bpmn:incoming>f15</bpmn:incoming><bpmn:outgoing>f16</bpmn:outgoing></bpmn:parallelGateway>
+    <bpmn:endEvent id="end_fixed" name="Fixed"><bpmn:incoming>f16</bpmn:incoming></bpmn:endEvent>
+    <bpmn:serviceTask id="rollback" name="Roll back"><bpmn:extensionElements><zeebe:taskDefinition type="rollback" /></bpmn:extensionElements><bpmn:incoming>f17</bpmn:incoming><bpmn:outgoing>f18</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="end_rolled" name="Rolled back"><bpmn:incoming>f18</bpmn:incoming><bpmn:terminateEventDefinition id="end_rolled_def" /></bpmn:endEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="m_repro" />
+    <bpmn:sequenceFlow id="f1m" sourceRef="m_repro" targetRef="reproduce" />
+    <bpmn:sequenceFlow id="f2" sourceRef="reproduce" targetRef="g_repro" />
+    <bpmn:sequenceFlow id="f3" name="reproduced" sourceRef="g_repro" targetRef="cause" />
+    <bpmn:sequenceFlow id="f4" name="not reproduced" sourceRef="g_repro" targetRef="ask" />
+    <bpmn:sequenceFlow id="f5" name="details received" sourceRef="ask" targetRef="m_repro" />
+    <bpmn:sequenceFlow id="f6" sourceRef="ask_timer" targetRef="end_closed" />
+    <bpmn:sequenceFlow id="f7" sourceRef="cause" targetRef="m_fix" />
+    <bpmn:sequenceFlow id="f7m" sourceRef="m_fix" targetRef="fix" />
+    <bpmn:sequenceFlow id="f8" sourceRef="fix" targetRef="review" />
+    <bpmn:sequenceFlow id="f9" sourceRef="review" targetRef="g_verdict" />
+    <bpmn:sequenceFlow id="f10" name="approved" sourceRef="g_verdict" targetRef="fork" />
+    <bpmn:sequenceFlow id="f11" name="changes requested" sourceRef="g_verdict" targetRef="m_fix" />
+    <bpmn:sequenceFlow id="f12" sourceRef="fork" targetRef="lesson" />
+    <bpmn:sequenceFlow id="f13" sourceRef="fork" targetRef="deploy" />
+    <bpmn:sequenceFlow id="f14" sourceRef="lesson" targetRef="join" />
+    <bpmn:sequenceFlow id="f15" sourceRef="deploy" targetRef="join" />
+    <bpmn:sequenceFlow id="f16" sourceRef="join" targetRef="end_fixed" />
+    <bpmn:sequenceFlow id="f17" sourceRef="deploy_err" targetRef="rollback" />
+    <bpmn:sequenceFlow id="f18" sourceRef="rollback" targetRef="end_rolled" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_bug_fix">
+    <bpmndi:BPMNPlane id="Plane_bug_fix" bpmnElement="Collab_bug_fix">
+      <bpmndi:BPMNShape id="Pool_bug_fix_di" bpmnElement="Pool_bug_fix" isHorizontal="true"><dc:Bounds x="100" y="80" width="2378" height="520" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true"><dc:Bounds x="130" y="80" width="2348" height="260" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true"><dc:Bounds x="130" y="340" width="2348" height="260" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="216" y="132" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="186" y="172" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="m_repro_di" bpmnElement="m_repro"><dc:Bounds x="361" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="331" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reproduce_di" bpmnElement="reproduce"><dc:Bounds x="440" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="g_repro_di" bpmnElement="g_repro"><dc:Bounds x="625" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="595" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ask_di" bpmnElement="ask"><dc:Bounds x="600" y="205" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ask_timer_di" bpmnElement="ask_timer"><dc:Bounds x="670" y="267" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="570" y="297" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_closed_di" bpmnElement="end_closed"><dc:Bounds x="792" y="227" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="762" y="267" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cause_di" bpmnElement="cause"><dc:Bounds x="760" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="m_fix_di" bpmnElement="m_fix"><dc:Bounds x="945" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="915" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fix_di" bpmnElement="fix"><dc:Bounds x="1048" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review_di" bpmnElement="review"><dc:Bounds x="1208" y="370" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="g_verdict_di" bpmnElement="g_verdict"><dc:Bounds x="1393" y="385" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="1363" y="355" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork"><dc:Bounds x="1553" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="1523" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="lesson_di" bpmnElement="lesson"><dc:Bounds x="1688" y="110" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="deploy_di" bpmnElement="deploy"><dc:Bounds x="1688" y="205" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="deploy_err_di" bpmnElement="deploy_err"><dc:Bounds x="1758" y="267" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1658" y="297" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="join_di" bpmnElement="join"><dc:Bounds x="1873" y="125" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="1843" y="95" width="110" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_fixed_di" bpmnElement="end_fixed"><dc:Bounds x="2040" y="132" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="2010" y="172" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="rollback_di" bpmnElement="rollback"><dc:Bounds x="2008" y="205" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_rolled_di" bpmnElement="end_rolled"><dc:Bounds x="2200" y="227" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="2170" y="267" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f1_di" bpmnElement="f1"><di:waypoint x="252" y="150" /><di:waypoint x="361" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f1m_di" bpmnElement="f1m"><di:waypoint x="411" y="150" /><di:waypoint x="440" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f2_di" bpmnElement="f2"><di:waypoint x="540" y="150" /><di:waypoint x="625" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f3_di" bpmnElement="f3"><di:waypoint x="675" y="150" /><di:waypoint x="760" y="150" /><bpmndi:BPMNLabel><dc:Bounds x="681" y="128" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f4_di" bpmnElement="f4"><di:waypoint x="650" y="175" /><di:waypoint x="650" y="205" /><bpmndi:BPMNLabel><dc:Bounds x="656" y="180" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f5_di" bpmnElement="f5"><di:waypoint x="600" y="245" /><di:waypoint x="386" y="245" /><di:waypoint x="386" y="175" /><bpmndi:BPMNLabel><dc:Bounds x="392" y="223" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f6_di" bpmnElement="f6"><di:waypoint x="706" y="285" /><di:waypoint x="749" y="285" /><di:waypoint x="749" y="245" /><di:waypoint x="792" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f7_di" bpmnElement="f7"><di:waypoint x="860" y="150" /><di:waypoint x="945" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f7m_di" bpmnElement="f7m"><di:waypoint x="995" y="150" /><di:waypoint x="1048" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f8_di" bpmnElement="f8"><di:waypoint x="1148" y="150" /><di:waypoint x="1178" y="150" /><di:waypoint x="1178" y="410" /><di:waypoint x="1208" y="410" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f9_di" bpmnElement="f9"><di:waypoint x="1308" y="410" /><di:waypoint x="1393" y="410" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f10_di" bpmnElement="f10"><di:waypoint x="1443" y="410" /><di:waypoint x="1498" y="410" /><di:waypoint x="1498" y="150" /><di:waypoint x="1553" y="150" /><bpmndi:BPMNLabel><dc:Bounds x="1449" y="388" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f11_di" bpmnElement="f11"><di:waypoint x="1418" y="435" /><di:waypoint x="1418" y="462" /><di:waypoint x="970" y="462" /><di:waypoint x="970" y="175" /><bpmndi:BPMNLabel><dc:Bounds x="1424" y="438" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f12_di" bpmnElement="f12"><di:waypoint x="1603" y="150" /><di:waypoint x="1688" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f13_di" bpmnElement="f13"><di:waypoint x="1578" y="175" /><di:waypoint x="1578" y="245" /><di:waypoint x="1688" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f14_di" bpmnElement="f14"><di:waypoint x="1788" y="150" /><di:waypoint x="1873" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f15_di" bpmnElement="f15"><di:waypoint x="1788" y="245" /><di:waypoint x="1830" y="245" /><di:waypoint x="1830" y="150" /><di:waypoint x="1873" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f16_di" bpmnElement="f16"><di:waypoint x="1923" y="150" /><di:waypoint x="2040" y="150" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f17_di" bpmnElement="f17"><di:waypoint x="1776" y="303" /><di:waypoint x="1776" y="322" /><di:waypoint x="2058" y="322" /><di:waypoint x="2058" y="285" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f18_di" bpmnElement="f18"><di:waypoint x="2108" y="245" /><di:waypoint x="2200" y="245" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

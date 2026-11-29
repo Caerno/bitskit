@@ -3,16 +3,19 @@
     from bitskitten import imperfection, NanFixer, Digitalize      # pip install 'bitskitten[eda,ml]'
     from bitskitten import ThompsonScheduler                        # numpy only
     from bitskitten.qa import Scenario, Suite                       # numpy only
+    from bitskitten.llm import MemoryTools, run_anthropic           # numpy only: memory tools for LLM agents
+    from bitskitten.process import load, Run, run_process           # numpy only: an agent walking a BPMN process
+    from bitskitten.search import Index, fetch_model                # pip install 'bitskitten[search]'
 
 One distribution, independent parts: a name is imported only when you use it, so `import bitskitten` and the
-light parts (qa, bandit, metrics, input) do not load pandas, scikit-learn or matplotlib. A part whose extra is
+light parts (qa, bandit, metrics, input, llm, process, codegraph) do not load pandas, scikit-learn or matplotlib. A part whose extra is
 not installed says which one to install. Submodules stay importable on their own (`from bitskitten import output`).
 '''
 import importlib
 
 from ._deps import hint as _hint
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
@@ -23,13 +26,19 @@ _EXPORTS = {
     "text_imperfection": "text",
     "imperfection": "output", "informer": "output", "informer_print": "output", "multicolumn": "output",
     "plot_conf_map": "output", "plot_some_scatters": "output", "img_squeeze": "output", "img_framaker": "output",
+    "Index": "search", "fetch_model": "search",
+    "MemoryTools": "llm", "run_anthropic": "llm", "run_openai": "llm",
+    "load_process": "process", "Run": "process", "run_process": "process",
 }
-_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa"}
+_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph"}
 
 __all__ = list(_EXPORTS)
 
 
-_MODULE_EXTRA = {"classes": "ml", "metrics": "ml", "output": "eda", "text": "eda"}
+_MODULE_EXTRA = {"classes": "ml", "metrics": "ml", "output": "eda", "text": "eda", "search": "search"}
+
+
+_ALIAS = {"load_process": "load"}
 
 
 def __getattr__(name):
@@ -42,7 +51,7 @@ def __getattr__(name):
         if e.name and e.name.split(".")[0] != __name__:
             raise ImportError(_hint(e.name, f"bitskitten.{name}", _MODULE_EXTRA.get(mod))) from e
         raise
-    value = m if name == mod else getattr(m, name)
+    value = m if name == mod else getattr(m, _ALIAS.get(name, name))
     globals()[name] = value
     return value
 

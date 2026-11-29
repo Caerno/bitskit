@@ -1,0 +1,7 @@
+bitskitten
+Copyright 2022-2026 Caerno. Licensed under the Apache License, Version 2.0 (LICENSE).
+
+bitskitten.search.fetch_model() downloads, at run time, the model
+caerno/rubert-mini-retriever-onnx-int8 (Hugging Face): an ONNX int8 export of
+rubert-mini-retriever by sergeyzh, distributed under the MIT License.
+The model files are not part of this distribution.

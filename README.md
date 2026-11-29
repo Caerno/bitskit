@@ -1,17 +1,19 @@
 # bitskitten
 
 A small toolbox of things I kept re-typing: quick dataset reports, a few plots and
-sklearn-compatible encoders for EDA notebooks, and a regression harness for LLM bots
-(scenario suites, checklist judge, Thompson-sampling scheduler).
+sklearn-compatible encoders for EDA notebooks; and for LLM agents and bots — memory search on CPU,
+memory as tools, an agent walking a BPMN process, and a regression harness (scenario suites,
+checklist judge, Thompson-sampling scheduler).
 
 Nothing here is a framework. Each helper is one function or one class you can read in a minute.
 
 ## Install
 
 ```bash
-pip install bitskitten            # numpy only: test scheduler, bot regression harness, metric
+pip install bitskitten            # numpy only: bot regression harness, test scheduler, LLM tools, BPMN agent, metric
 pip install 'bitskitten[ml]'      # + pandas, scikit-learn: encoders, NanFixer, harmonic_scorer
 pip install 'bitskitten[eda]'     # + pandas, matplotlib, seaborn: reports and plots
+pip install 'bitskitten[search]'  # + onnxruntime, tokenizers: memory search for agents
 pip install 'bitskitten[all]'     # everything
 ```
 
@@ -195,6 +197,95 @@ decided scenarios retire, the loop stops when nothing is left to learn.
 - `validate_scenarios(entries, Vocabulary(...))` checks a scenario file and flags
   absolute dates that will expire.
 
+## Memory search for agents
+
+```bash
+pip install 'bitskitten[search]'     # onnxruntime, tokenizers; no torch, no GPU
+```
+
+```python
+from bitskitten.search import Index, fetch_model
+ix = Index([{"id": "1", "text": "Deploys run on Tuesday and Friday"}], model_dir=fetch_model(), log="usage.jsonl")
+page1 = ix.search("when do we deploy")              # {"results", "abstain", "has_more", "page", "query_id", ...}
+page2 = ix.search("when do we deploy", page=2, query_id=page1["query_id"])
+ix.add([{"id": "2", "text": "...", "meta": {...}}]); ix.get("2"); ix.remove(["2"])
+```
+
+- **Hybrid ranking**: ONNX sentence encoder + BM25 (word forms and 5-character prefixes), each min-max normalised over its
+  top-100, 0.4 / 0.6. `abstain` is set when the best match is too weak: the agent can say "not in memory".
+- **Chunking** of long records by block form (prose, code fences, markdown tables as "Column: value" rows); a record is
+  ranked whole, a long one is shown by its best chunk with the record title.
+- **Paging**: one ranking of 10 per query; page 1 = places 1–5, page 2 = 6–10 without re-searching.
+- **Usage log**: one JSON line per call (query, ids shown, tokens returned, ms), `"v": 1`.
+- **Model**: `fetch_model()` downloads [rubert-mini-retriever](https://huggingface.co/caerno/rubert-mini-retriever-onnx-int8)
+  (by sergeyzh, MIT; ONNX int8, 25 MB, Russian and English) once, at a pinned revision, each file checked by sha256;
+  `$BITSKITTEN_CACHE` or `~/.cache/bitskitten`. Any directory with `tokenizer.json` and an ONNX file with inputs
+  `ids`, `mask` works as `model_dir`.
+
+## Memory as LLM tools
+
+```python
+from bitskitten.llm import MemoryTools, run_anthropic
+import anthropic
+client = anthropic.Anthropic()
+send = lambda m, t: client.messages.create(model="claude-haiku-5-5", max_tokens=4000, messages=m, tools=t).to_dict()
+answer, trace = run_anthropic(send, [{"role": "user", "content": "how do we deploy?"}], MemoryTools(ix, writable=True))
+# OpenAI-compatible: send = lambda m, t: openai_client.chat.completions.create(model=..., messages=m, tools=t).model_dump()
+#                    answer, trace = run_openai(send, messages, MemoryTools(ix))
+```
+
+`memory_search` / `memory_get` / `memory_remember` are defined once and rendered for the Anthropic Messages API and for
+OpenAI-compatible chat completions. `call(name, args)` never raises into the loop. The loops take your own
+`send(messages, tools)`: no SDK, keys or network code in this package. One `MemoryTools` per conversation: a record
+already shown there is not sent again. `MemoryTools.stats` counts calls, records shown and the provider's tokens; every
+turn adds a `turn` line to the usage log:
+
+```bash
+python -m bitskitten.llm.report usage.jsonl --by session --price 0.10 0.50
+```
+
+Results are framed as data, not instructions. The frame is formatting of untrusted text, not a defence against prompt
+injection.
+
+## Agent on a BPMN process
+
+```python
+from bitskitten.process import load, Run, run_process, examples_dir
+from bitskitten.llm import MemoryTools, run_anthropic
+run = Run(load(f"{examples_dir()}/answer-from-memory.bpmn"), data={"question": "..."}, log="usage.jsonl")
+human = lambda step, run: ("done", input(step["name"] + ": ")) if step["lane"] == "User" else None
+tools = lambda step: [MemoryTools(ix)] if step["tools"] and "memory_search" in step["tools"] else []
+run_process(send, run, run_anthropic, tools=tools, delegate=human)   # -> "completed"
+run.status, run.history, run.ended       # "stuck" / "max_steps" leave it running: call run_process again
+```
+
+The code walks a BPMN 2.0 process (Camunda Modeler, bpmn.io); the model only picks each step's outcome.
+- **Outcomes** of a step = branches of the exclusive gateway(s) after it (flow name, or the value of a
+  `=var = "value"` condition) plus its boundary events. A chosen branch sets its variable, so later gateways on it
+  route by themselves.
+- **Brief**: `run.brief(step)` = general and step instructions, outcomes with where each leads, what was done, the
+  route in short. Instructions: `documentation`, or extension property `instruction` = `file.md` / `file.md#Heading`.
+  Extension property `tools` says which tools a step gets.
+- **State** is plain JSON (`run.state()`, `Run.from_state`, `"v": 1`) for LangGraph or any other host.
+  `delegate(step, run)` hands a step to a human or a service.
+- **Scopes follow BPMN**: an error end leaves by an error boundary or error event subprocess, else goes up the call
+  stack (uncaught: `failed`); terminate ends its own scope; a parallel join waits for every incoming flow (stuck:
+  `deadlock`); call activities resolve across loaded files.
+- **Supported profile**: all task types; exclusive and parallel gateways; start, end (incl. error and terminate),
+  intermediate, boundary and link events; embedded and event subprocesses, call activities; conditions only of the form
+  `=var = "value"`. Inclusive, complex and event-based gateways, multi-instance, compensation and transactions fail at
+  load. Timers do not tick: they are outcomes the agent or host reports. Checked on 1,131 Camunda 8 schemas.
+
+## Code graph
+
+```bash
+python -m bitskitten.codegraph <src_root> <package> graph.json
+```
+
+Modules, classes, functions, methods and the imports / defines / inherits / calls edges of a Python package via `ast`,
+with calls resolved through import tables, re-exports, `self` / bases and annotations. `build(root, pkg)` returns
+`{"defs", "edges", "report"}`.
+
 ## Plots
 
 ```python
@@ -252,7 +343,7 @@ and satisfies the condition.
 
 ```bash
 pip install '.[all,test]'
-pytest
+pytest            # BITSKITTEN_MODEL=<model dir> for the search tests, e.g. $(python -c "from bitskitten.search import fetch_model; print(fetch_model())")
 ```
 
 The repo root *is* the package (flat layout), so the clone has to be in a folder named
@@ -263,5 +354,6 @@ gets in:
 
 ```bash
 git archive --format=zip -o download/bitskitten.zip HEAD \
-    __init__.py _deps.py bandit.py classes.py input.py metrics.py output.py text.py qa
+    __init__.py _deps.py _sink.py bandit.py classes.py codegraph.py input.py metrics.py output.py text.py \
+    qa search llm process/__init__.py process/bpmn.py process/examples/*.bpmn process/examples/*.md
 ```
