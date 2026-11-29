@@ -1,5 +1,5 @@
 """Builds the example BPMN files (with diagram layout) from the specs below. Dev tool, not part of the package.
-python examples/_build.py   — refuses to overwrite a file last saved by Camunda Modeler (edit that one in the Modeler)."""
+python process/examples/_build.py   — refuses to overwrite a file last saved by Camunda Modeler (edit that one in the Modeler)."""
 import os, sys
 from xml.sax.saxutils import quoteattr as qa, escape
 
@@ -26,7 +26,7 @@ def build(spec):
          '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" '
          'xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" '
          'xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
-         f'id="Defs_{spec["id"]}" targetNamespace="http://bpmn.io/schema/bpmn" exporter="memkitten examples" exporterVersion="1">',
+         f'id="Defs_{spec["id"]}" targetNamespace="http://bpmn.io/schema/bpmn" exporter="bitskitten examples" exporterVersion="1">',
          f'  <bpmn:collaboration id="Collab_{spec["id"]}">',
          f'    <bpmn:participant id="Pool_{spec["id"]}" name={qa(spec["name"])} processRef="{spec["id"]}" />',
          '  </bpmn:collaboration>',

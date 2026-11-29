@@ -29,7 +29,13 @@ class Gateway:
         self.bot.health.report(ok)
         return r if ok else None
 
-    def __call__(self, text, memory=None):
+    def __call__(self, text, memory=None, session=None):
+        """one reply and one bot_turn log line, whoever answered"""
+        step = self._reply(text, memory)
+        self.bot.log_turn(step, session)
+        return step
+
+    def _reply(self, text, memory):
         up = self.bot.llm_status()
         if up and self.bot.llm["order"] == "llm_first" and not self.bot.critical(text, memory):
             r = self._llm(text, memory)
@@ -39,11 +45,11 @@ class Gateway:
                 st["ev"].append([st["n"], "llm_answer", "_llm", ""])
                 return Step(text=r, action="llm_answer", memory=st, signals=["_llm"])
             up = False
-        step = self.bot.turn(text, memory, llm_up=up)
+        step = self.bot._turn(text, memory, llm_up=up)
         if step.action != "llm":
             return step
         r = self._llm(text, memory)
         if r is not None:
             return Step(text=(step.text + "\n" + r).strip() if step.text else r, action="llm_answer",
                         memory=step.memory, slots=step.slots, signals=step.signals + ["_llm"])
-        return self.bot.turn(text, memory, llm_up=False)  # тот же ход заново, уже в аварийном режиме
+        return self.bot._turn(text, memory, llm_up=False)  # тот же ход заново, уже в аварийном режиме

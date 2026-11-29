@@ -1,7 +1,12 @@
 import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
+try:
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+except ModuleNotFoundError as _e:  # a direct `import bitskitten.output` without the extra: say which one
+    try: from ._deps import missing as _missing
+    except ImportError: from _deps import missing as _missing  # flat drop-in
+    raise _missing(_e.name, "bitskitten.output", "eda") from _e
 import itertools as it
 from math import factorial
 

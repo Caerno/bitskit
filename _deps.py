@@ -6,6 +6,11 @@ EXTRA = {"pandas": "ml", "sklearn": "ml", "matplotlib": "eda", "seaborn": "eda",
 PIP = {"sklearn": "scikit-learn", "yaml": "PyYAML", "Stemmer": "PyStemmer"}
 
 
+def missing(name, what="this", extra=None):
+    """the ImportError to raise when `name` is not installed"""
+    return ImportError(hint(name, what, extra), name=name)
+
+
 def hint(missing, what="this", extra=None):
     top = (missing or "").split(".")[0]
     return (f"{what} needs {PIP.get(top, top)}: pip install 'bitskitten[{extra or EXTRA.get(top, 'all')}]' "
@@ -17,4 +22,4 @@ def need(module, what="this"):
     try:
         return importlib.import_module(module)
     except ModuleNotFoundError as e:
-        raise ImportError(hint(e.name or module, what)) from e
+        raise ImportError(hint(e.name or module, what), name=e.name or module) from e

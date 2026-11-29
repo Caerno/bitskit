@@ -11,21 +11,25 @@ import uuid
 
 from .._sink import emit
 from .lexical import Index as Lexical
+from .nlg import Renderer
 from .skills.faq import FIELDS
 
 PAGE = 5  # places per page, 2 pages per ranking, as in bitskitten.search.Index
 
 
-def card_text(card):
-    q, a = str(card.get("q") or ""), str(card.get("a") or "")
+def card_text(card, render=None):
+    """question and answer; the answer rendered as the bot says it (its first variant, templates filled)"""
+    q, a = str(card.get("q") or ""), (render or Renderer()).fill(card.get("a") or "")
     return "\n".join(x for x in (q, a if a != q else "") if x)
 
 
 class Cards:
-    def __init__(self, cards, fields=None, glossary=None, answer_cover=0.6, agree_cover=0.4, log=None):
-        """cards: [{id, q, a, aliases?, tags?, ...}] as in a faq skill; log: a JSONL path or a callable (search lines)."""
+    def __init__(self, cards, fields=None, glossary=None, answer_cover=0.6, agree_cover=0.4, log=None, max_options=3, render=None):
+        """cards: [{id, q, a, aliases?, tags?, ...}] as in a faq skill; log: a JSONL path or a callable (search lines).
+        render: the bot's nollm.nlg.Renderer (persona, templates); default: the default one."""
         self.fields, self.glossary = dict(fields or FIELDS), glossary
         self.answer_cover, self.agree_cover, self.log = float(answer_cover), float(agree_cover), log
+        self.max_options, self.render = int(max_options), render or Renderer()
         self.cards = []
         for i, c in enumerate(cards):
             c = dict(c); c.setdefault("id", f"c{i}"); c["id"] = str(c["id"]); self.cards.append(c)
@@ -34,7 +38,8 @@ class Cards:
     @classmethod
     def from_skill(cls, skill, log=None):
         """the cards of a faq skill of a Bot (bot.skill[<id>]), with its fields, glossary and thresholds"""
-        return cls(skill.cards, skill.conf.get("fields"), skill.conf.get("glossary"), skill.answer_cover, skill.agree_cover, log)
+        return cls(skill.cards, skill.conf.get("fields"), skill.conf.get("glossary"), skill.answer_cover, skill.agree_cover, log,
+                   skill.max_options, skill.bot.render)
 
     def _build(self):
         if len({c["id"] for c in self.cards}) != len(self.cards): raise ValueError("card ids must be unique")
@@ -52,10 +57,12 @@ class Cards:
         _, res = self.ix.query(str(query or ""), 2 * PAGE)
         top = res[0] if res else None
         confident = bool(top) and (top["cover"] >= self.answer_cover or (top["agree"] and top["cover"] >= self.agree_cover))
+        close = [r for r in res[1:self.max_options] if r["cover"] >= max(top["cover"] - 0.01, 0.34)] if top else []
+        if close and not top["agree"]: confident = False  # the bot would ask which card is meant
         lo = (page - 1) * PAGE
         out = {"query_id": query_id or uuid.uuid4().hex[:12], "page": page, "abstain": not confident,
                "has_more": len(res) > lo + PAGE,
-               "results": [{"pos": lo + n + 1, "id": self.cards[r["i"]]["id"], "text": card_text(self.cards[r["i"]]),
+               "results": [{"pos": lo + n + 1, "id": self.cards[r["i"]]["id"], "text": card_text(self.cards[r["i"]], self.render),
                             "cover": round(r["cover"], 3), "agree": r["agree"]} for n, r in enumerate(res[lo:lo + PAGE])]}
         self.log_event({"type": "search", "engine": "nollm", "session": session, "query": query, "query_id": out["query_id"],
                         "page": page, "results": [[r["pos"], r["id"]] for r in out["results"]], "abstain": out["abstain"],
@@ -65,7 +72,7 @@ class Cards:
     def get(self, id):
         c = self.by_id.get(str(id))
         if c is None: return None
-        return {"id": c["id"], "text": card_text(c), "meta": {k: v for k, v in c.items() if k not in ("id",)}}
+        return {"id": c["id"], "text": card_text(c, self.render), "meta": {k: v for k, v in c.items() if k not in ("id",)}}
 
     def add(self, records):
         """upsert {id, text, meta?}: meta with q / a keeps the card's fields; plain text becomes both the question (what

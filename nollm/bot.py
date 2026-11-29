@@ -150,6 +150,14 @@ class Bot:
             return need("yaml", "a YAML items file").safe_load(fh)
 
     # ---- LLM жива?
+    def switch_path(self, sw):
+        """a relative switch_file is next to the config; for a config inside the installed package (the examples) it is in
+        the current directory, since site-packages is no place for an operator's flag"""
+        if os.path.isabs(sw): return sw
+        pkg = os.path.dirname(os.path.abspath(__file__))
+        inside = os.path.commonpath([pkg, os.path.abspath(self.base_dir)]) == pkg
+        return os.path.join(os.getcwd() if inside else self.base_dir, sw)
+
     def llm_status(self, llm_up=None):
         if llm_up is not None:
             return bool(llm_up)
@@ -157,7 +165,7 @@ class Bot:
         if mode in ("up", "down", "none"):
             return mode == "up"
         sw = self.llm.get("switch_file")
-        if sw and os.path.exists(os.path.join(self.base_dir, sw)):
+        if sw and os.path.exists(self.switch_path(sw)):
             return False
         return self.health.ok()
 
@@ -294,10 +302,14 @@ class Bot:
 
     def turn(self, text, state=None, llm_up=None, session=None):
         step = self._turn(text, state, llm_up)
+        self.log_turn(step, session)
+        return step
+
+    def log_turn(self, step, session=None):
+        """the bot_turn usage-log line of one reply (Gateway writes one per reply, whoever answered)"""
         if self.log:
             emit(self.log, {"type": "bot_turn", "bot": self.name, "session": session, "action": step.action,
-                            "signals": list(step.signals), "slots": sorted(step.slots)})
-        return step
+                            "signals": [str(x) for x in step.signals], "slots": sorted(step.slots)})
 
     def _turn(self, text, state=None, llm_up=None):
         text = (text if isinstance(text, str) else "")[:self.max_chars]

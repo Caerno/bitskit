@@ -1,0 +1,9 @@
+# one line of Python per extra, run by CI (job one-extra) with only that extra installed
+ml:
+from bitskitten import NanFixer, Digitalize, harmonic_scorer; import pandas as pd; NanFixer().fit_transform(pd.DataFrame({"a": [1.0, None, 3.0]}))
+eda:
+from bitskitten import informer, text_imperfection, imperfection; import pandas as pd; informer(pd.DataFrame({"a": [1, 2], "y": [0, 1]}), "y"); text_imperfection(["Hello", "hello  world"])
+search:
+from bitskitten.search import Index, Memory, fetch_model, chunk; import onnxruntime, tokenizers
+nollm:
+from bitskitten.nollm import Bot, examples_dir; import Stemmer; s = Bot.from_yaml(examples_dir() + "/support.yaml").turn("как вернуть товар"); assert "faq" in s.signals

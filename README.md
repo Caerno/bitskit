@@ -19,7 +19,8 @@ pip install 'bitskitten[all]'     # everything
 ```
 
 Each part loads its dependencies only when you use it: `import bitskitten` costs numpy,
-not pandas and scikit-learn. A name whose extra is missing fails with the line to install.
+not pandas and scikit-learn. A name whose extra is missing fails with the line to install (an ImportError, also from
+`hasattr`); `from bitskitten import *` and `dir()` take only the names the installed extras allow.
 
 The latest commit: `pip install git+https://github.com/Caerno/bitskit.git`.
 On Kaggle / Colab the same lines work in a cell (`!pip install ...`).
@@ -28,8 +29,12 @@ For a kernel with no internet, add
 as a dataset and install it from disk:
 
 ```bash
-pip install --no-deps /kaggle/input/<your-dataset>/bitskit-main.zip
+pip install --no-deps --no-build-isolation /kaggle/input/<your-dataset>/bitskit-main.zip
 ```
+
+(`--no-build-isolation` builds with the setuptools already installed, ≥ 77, instead of downloading one.) Without pip at all:
+unpack [`download/bitskitten.zip`](download/bitskitten.zip) next to your notebook — it holds a `bitskitten/` folder,
+so `import bitskitten` works from there; the modules inside also work alone (`import metrics` with that folder on `sys.path`).
 
 Requires Python ≥ 3.9 and numpy; the rest comes with the extras above.
 
@@ -341,9 +346,11 @@ question in focus > normal > small > fallback), state is JSON kept by the caller
   which card or passes), `catalog` (conditions from the reply — values, "up to 80 thousand", "not …", "A or B" — the
   most informative question next, and what blocks a match when nothing fits), `form` (steps with typed slots, `when:`
   branches, skip, cancel), `phrases` (intents; a crisis phrase overrides everything), `reflect` (reflective listening).
-- **LLM down**: by the caller (`llm_up=False`), by config, by a switch file next to it, or by a circuit breaker
+- **LLM down**: by the caller (`llm_up=False`), by config, by a switch file next to it (for a packaged example config:
+  in the current directory), or by a circuit breaker
   (N failures in a row → cooldown). `emergency:` says what each LLM function does then: serve, close, hand off, a text
-  or a form. `Gateway(bot, llm_fn)` joins it with an LLM bot: the bot first, or the LLM first and the bot as a fallback.
+  or a form. `Gateway(bot, llm_fn)` joins it with an LLM bot: the bot first, or the LLM first and the bot as a fallback;
+  `gw(text, state, session=...)` logs one `bot_turn` per reply.
 - **Entry point** for a cloud function or HTTP: `bitskitten.nollm.handler.handler`, config in `$BITSKITTEN_NOLLM_CONF`.
 
 The same work as the LLM side, done another way — and wired to it:
@@ -351,7 +358,10 @@ The same work as the LLM side, done another way — and wired to it:
   `MemoryTools(cards)` gives an LLM agent the same knowledge with no ONNX model; `cards.records()` are `{id, text, meta}`
   records for `Index`.
 - `run_process(..., delegate=as_delegate(bot))`: BPMN steps marked with extension property `executor = nollm` are done
-  by the bot with no LLM call; what it cannot close (asks back, hands off, no outcome) goes to the LLM agent.
+  by the bot with no LLM call: an answer from a reference card or catalog, or a finished form (its slots go to the run
+  data, the form id as `nollm_form`). The step summary is the answer without the banner or a greeting. What it cannot
+  close — asks back, hands off, answers only part of the question, small talk, reflective listening, an emergency-policy
+  text, no outcome — goes to the LLM agent.
 - `Session(bot)` is a bot for `bitskitten.qa`: the same scenarios test the LLM agent and the bot.
 - `Bot(conf, log="usage.jsonl")` writes a `bot_turn` line per turn; `python -m bitskitten.llm.report` counts them next to
   searches, LLM turns and process steps.
@@ -426,14 +436,8 @@ pip install '.[all,test]'
 pytest            # BITSKITTEN_MODEL=<model dir> for the search tests, e.g. $(python -c "from bitskitten.search import fetch_model; print(fetch_model())")
 ```
 
-The repo root *is* the package (flat layout), so the clone has to be in a folder named
-`bitskitten` for `pytest` to import it; CI installs the wheel first for the same reason.
+The repo root *is* the package (flat layout): the tests import the installed `bitskitten`, not the checkout, so
+reinstall after a change (`pip install '.[all,test]'`); CI does the same.
 
-The drop-in zip in `download/` is built from committed files only, so no `__pycache__`
-gets in:
-
-```bash
-git archive --format=zip -o download/bitskitten.zip HEAD \
-    __init__.py _deps.py _sink.py bandit.py classes.py codegraph.py input.py metrics.py output.py text.py \
-    qa search llm nollm process/__init__.py process/bpmn.py process/examples/*.bpmn process/examples/*.md
-```
+The drop-in zip is built from the git index (committed or staged files), so no `__pycache__` gets in:
+`download/build_zip.sh`.

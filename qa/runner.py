@@ -86,18 +86,27 @@ class Outcome:
     verdict: Optional[Dict[str, Any]] = None
 
 
-@dataclass
+@dataclass(init=False)
 class SuiteResult:
     rows: List[Dict[str, Any]]      # ThompsonScheduler.rows(): one dict per scenario, worst first
     outcomes: List[Outcome]
     failures: FailureReport
     spent: int
 
+    def __init__(self, rows=None, outcomes=None, failures=None, spent=0, report=None):
+        """rows; or, as before 0.5.0, report = a DataFrame of them (also accepted in place of rows)"""
+        if report is None and hasattr(rows, "to_dict"): rows, report = None, rows
+        self._report = report
+        self.rows = report.to_dict("records") if rows is None and report is not None else list(rows or [])
+        self.outcomes, self.failures, self.spent = list(outcomes or []), failures, spent
+
     @property
     def report(self):
-        """`rows` as a pandas DataFrame (needs pandas)."""
-        from .._deps import need
-        return need("pandas", "SuiteResult.report").DataFrame(self.rows)
+        """`rows` as a pandas DataFrame (needs pandas); built once"""
+        if self._report is None:
+            from .._deps import need
+            self._report = need("pandas", "SuiteResult.report").DataFrame(self.rows)
+        return self._report
 
 
 @dataclass

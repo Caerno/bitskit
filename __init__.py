@@ -13,10 +13,11 @@ light parts (qa, bandit, metrics, input, llm, process, codegraph, nollm) do not 
 not installed says which one to install. Submodules stay importable on their own (`from bitskitten import output`).
 '''
 import importlib
+import importlib.util
 
-from ._deps import hint as _hint
+from ._deps import missing as _missing
 
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
@@ -33,10 +34,23 @@ _EXPORTS = {
 }
 _SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph", "nollm"}
 
-__all__ = list(_EXPORTS)
-
-
 _MODULE_EXTRA = {"classes": "ml", "metrics": "ml", "output": "eda", "text": "eda", "search": "search"}
+_NEEDS = {"classes": ("pandas", "sklearn"), "output": ("pandas", "matplotlib", "seaborn"), "text": ("pandas",),
+          "harmonic_scorer": ("sklearn",)}
+
+
+def _found(p):
+    try:
+        return importlib.util.find_spec(p) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _have(name):
+    return all(_found(p) for p in _NEEDS.get(_EXPORTS[name], ()) + _NEEDS.get(name, ()))
+
+
+__all__ = [n for n in _EXPORTS if _have(n)]  # `from bitskitten import *` takes what the installed extras allow
 
 
 _ALIAS = {"load_process": "load"}
@@ -50,12 +64,12 @@ def __getattr__(name):
         m = importlib.import_module(f".{mod}", __name__)
     except ModuleNotFoundError as e:
         if e.name and e.name.split(".")[0] != __name__:
-            raise ImportError(_hint(e.name, f"bitskitten.{name}", _MODULE_EXTRA.get(mod))) from e
+            raise _missing(e.name, f"bitskitten.{name}", _MODULE_EXTRA.get(mod)) from e
         raise
     value = m if name == mod else getattr(m, _ALIAS.get(name, name))
     globals()[name] = value
     return value
 
 
-def __dir__():
-    return sorted(set(globals()) | set(_EXPORTS) | _SUBMODULES)
+def __dir__():  # names whose extra is missing are left out, so help() and other walkers of dir() do not fail on them
+    return sorted(set(globals()) | set(__all__) | {m for m in _SUBMODULES if all(_found(p) for p in _NEEDS.get(m, ()))})

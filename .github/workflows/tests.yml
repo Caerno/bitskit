@@ -19,7 +19,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[all,test]'
-      - run: echo "BITSKITTEN_MODEL=$(python -c 'from bitskitten.search import fetch_model; print(fetch_model())')" >> "$GITHUB_ENV"
+      - run: |   # an assignment fails the step when the download fails; inside echo "$(...)" it would not
+          m=$(python -c 'from bitskitten.search import fetch_model; print(fetch_model())')
+          echo "BITSKITTEN_MODEL=$m" >> "$GITHUB_ENV"
       - run: pytest -q
         env:
           MPLBACKEND: Agg
@@ -37,5 +39,33 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[test]'
-      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py tests/test_metrics_review.py
+      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py tests/test_metrics_review.py tests/test_package_review.py
       - run: pip install PyYAML && pytest -q tests/test_nollm_*.py   # the bot without PyStemmer
+
+  one-extra:
+    # each extra alone brings what its parts import
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        extra: [ml, eda, search, nollm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[${{ matrix.extra }}]"
+      - run: cd /tmp && python -c "$(grep -A1 '^${{ matrix.extra }}:' $GITHUB_WORKSPACE/tests/extras_smoke.txt | tail -1)"
+
+  drop-in:
+    # the zip from download/build_zip.sh, unpacked next to a script, no pip; and its flat modules side by side
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy PyYAML pandas scikit-learn
+      - run: download/build_zip.sh /tmp/bk.zip && mkdir /tmp/d && cd /tmp/d && unzip -q /tmp/bk.zip && test -f bitskitten/LICENSE
+      - run: cd /tmp/d && python -c "import bitskitten; from bitskitten.qa import Scenario; from bitskitten.nollm import Cards, Bot, examples_dir; Bot.from_yaml(examples_dir() + '/support.yaml'); from bitskitten.process import load, examples_dir as ed; print(bitskitten.__version__)"
+      - run: cd /tmp/d/bitskitten && python -c "import metrics, bandit; metrics.harmonic_scorer; s = bandit.ThompsonScheduler(['a']); s.update('a', True); s.report()"

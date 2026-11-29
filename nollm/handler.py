@@ -4,6 +4,7 @@
 import base64
 import json
 import os
+import warnings
 
 from .bot import Bot
 
@@ -12,7 +13,11 @@ _BOT = {}
 
 
 def get_bot():
-    path = os.environ.get("BITSKITTEN_NOLLM_CONF") or os.path.join(os.path.dirname(__file__), "examples", "support.yaml")
+    path = os.environ.get("BITSKITTEN_NOLLM_CONF")
+    if not path and os.environ.get("NOLLMBOT_CONF"):  # the name before bitskitten 0.7
+        path = os.environ["NOLLMBOT_CONF"]
+        warnings.warn("NOLLMBOT_CONF is the old name: set BITSKITTEN_NOLLM_CONF", DeprecationWarning)
+    path = path or os.path.join(os.path.dirname(__file__), "examples", "support.yaml")
     if path not in _BOT:
         _BOT[path] = Bot.from_yaml(path)
     return _BOT[path]

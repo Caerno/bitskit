@@ -91,3 +91,73 @@ def test_report_tokens_not_logged_are_not_zero():
     assert "tokens" not in render(d).split("\n")[1] or "not logged" in render(d)
     d = summary([dict(s, tokens_returned=10), s])
     assert d["tokens_returned_sum"] == 10 and d["tokens_returned_median"] == 10
+
+
+# --- risks from section 2 of the review ---
+
+def test_cards_abstain_where_the_bot_asks_which_card(bot):
+    s = bot.turn("доставки", None, True)
+    assert s.action == "ask" and "faq" in s.signals
+    assert Cards.from_skill(bot.skill["faq"]).search("доставки")["abstain"]
+
+
+def test_cards_show_answers_as_the_bot_says_them():
+    c = Cards([{"id": "x", "q": "Кто вы", "a": ["Я {g:готов|готова} помочь", "второй вариант"]}])
+    t = c.get("x")["text"]
+    assert t == "Кто вы\nЯ готова помочь"
+
+
+DOWN = {"llm": {"mode": "none"}, "skills": [{"id": "faq", "type": "faq", "cards": [
+    {"id": "hours", "q": "Часы работы", "a": "С 9 до 18."}, {"id": "addr", "q": "Адрес офиса", "a": "Ленина, 1."}]}]}
+
+
+@pytest.mark.parametrize("conf, q, up", [
+    (DOWN, "часы работы? адрес офиса? а парковка бесплатная?", None),                    # a part has no answer
+    ("info.yaml", "спасибо", None),                                                     # small talk
+    ("psychologist.yaml", "мне тяжело, я устала и никто не понимает", False),           # reflective listening
+])
+def test_delegate_leaves_partial_answers_small_talk_and_reflection(tmp_path, conf, q, up):
+    b = Bot(conf) if isinstance(conf, dict) else Bot.from_yaml(os.path.join(examples_dir(), conf))
+    s = b.turn(q, None, up)
+    assert s.action == "answer"   # the bot did reply
+    h, seen = go(tmp_path, b, q, llm_up=up)
+    assert seen == ["Answer"] and h["summary"] == "AGENT"
+
+
+def test_delegate_keeps_a_form_finished_by_a_policy_and_the_process_form_key(tmp_path):
+    conf = {"llm": {"mode": "auto"}, "emergency": {"banner": "BANNER", "unknown": {"action": "form", "form": "phone"}},
+            "skills": [{"id": "forms", "type": "form", "forms": {"phone": {"start": ["мой телефон"], "steps": [{"slot": "phone", "type": "phone"}], "done": "Записала {phone}."}}},
+                       {"id": "faq", "type": "faq", "cards": [{"id": "hours", "q": "Часы работы", "a": "С 9 до 18."}]}]}
+    b = Bot(conf)
+    run = Run(load(bpmn(tmp_path, "p.bpmn", proc("P", ONE))), data={"question": "+79991234567 абвгд", "form": "the process's own"})
+    seen = []
+    d = as_delegate(b, llm_up=False, then=lambda s, r: seen.append(s["name"]) or ("done", "AGENT"))
+    assert run_process(None, run, None, delegate=d) == "completed" and not seen
+    assert run.data["phone"] == "+79991234567" and run.data["nollm_form"] == "phone" and run.data["form"] == "the process's own"
+
+
+def test_gateway_writes_one_bot_turn_with_session(bot):
+    from bitskitten.nollm import Gateway
+    log = []
+    b = Bot(bot.conf, base_dir=examples_dir(), log=log.append)
+    def dead(text, memory): raise RuntimeError("LLM down")
+    gw = Gateway(b, dead, timeout=1)
+    gw("абракадабра зюзюка расскажи анекдот", None, session="u7")
+    assert len(log) == 1 and log[0]["session"] == "u7"
+
+
+def test_handler_reads_the_old_config_variable(monkeypatch):
+    from bitskitten.nollm import handler
+    monkeypatch.delenv("BITSKITTEN_NOLLM_CONF", raising=False)
+    monkeypatch.setenv("NOLLMBOT_CONF", os.path.join(examples_dir(), "info.yaml"))
+    with pytest.warns(DeprecationWarning):
+        b = handler.get_bot()
+    assert b is handler._BOT[os.path.join(examples_dir(), "info.yaml")]
+
+
+def test_switch_file_of_a_packaged_config_is_in_the_current_directory(tmp_path, monkeypatch):
+    b = Bot.from_yaml(os.path.join(examples_dir(), "support.yaml"))
+    monkeypatch.chdir(tmp_path)
+    assert b.llm_status() is True
+    (tmp_path / "llm_down.flag").write_text("")
+    assert b.switch_path("llm_down.flag") == str(tmp_path / "llm_down.flag") and b.llm_status() is False

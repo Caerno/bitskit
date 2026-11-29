@@ -3,7 +3,12 @@ import re
 import unicodedata
 from collections import Counter
 
-import pandas as pd
+try:
+    import pandas as pd
+except ModuleNotFoundError as _e:  # a direct `import bitskitten.text` without the extra: say which one
+    try: from ._deps import missing as _missing
+    except ImportError: from _deps import missing as _missing  # flat drop-in
+    raise _missing(_e.name, "bitskitten.text", "eda") from _e
 
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _HTML = re.compile(r"</?[a-zA-Z][^>]{0,80}>")

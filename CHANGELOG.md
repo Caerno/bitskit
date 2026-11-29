@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.3 — 2026-11-29
+
+The risks from the review of 0.5–0.8 (each fix with a test that failed before, where it is a behaviour):
+- Package: `from bitskitten import *`, `dir()` and `help(bitskitten)` work with any set of extras (names whose extra is
+  missing are left out); `import bitskitten.classes` / `.output` / `.text` without the extra names it, as the package
+  names do. `SuiteResult(report=df)` works again (0.4.0 signature) and `.report` is built once.
+- `nollm.as_delegate` closes a step only with a real answer — a reference card, a catalog or a finished form (also one a
+  policy started); not a partial answer, small talk, reflective listening. The form id goes to the run data as
+  `nollm_form`, so a process's own `form` is not overwritten.
+- `nollm.Cards`: "don't know" where the bot asks which card is meant; answers rendered as the bot says them (first
+  variant, persona templates) instead of raw lists and `{g:…}`.
+- `nollm.Gateway`: one `bot_turn` line per reply (it wrote two when the LLM failed) and `session=`.
+- `nollm.handler` reads the old `NOLLMBOT_CONF` with a DeprecationWarning instead of silently ignoring it; a relative
+  `switch_file` of a packaged example config is looked for in the current directory, not in site-packages.
+- The drop-in zip holds a `bitskitten/` folder with LICENSE and NOTICE (`download/build_zip.sh`); its modules still work
+  alone with that folder on `sys.path`. README: offline install needs `--no-build-isolation`; the "clone in a folder named
+  bitskitten" note was wrong (the tests import the installed package). BPMN examples: `exporter="bitskitten examples"`.
+- CI: a failed model download fails the job (it used to skip the search tests silently); `tests/test_qa.py` runs without
+  pandas; new jobs install each extra alone and run the drop-in zip without pip; the `"v": 1` state and log format is tested.
+
 ## 0.8.2 — 2026-11-29
 
 More fixes from the review of 0.5–0.8, each with a test that failed before:
