@@ -37,5 +37,5 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[test]'
-      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py
+      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py
       - run: pip install PyYAML && pytest -q tests/test_nollm_*.py   # the bot without PyStemmer

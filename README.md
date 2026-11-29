@@ -240,21 +240,25 @@ mem.forget([old])                                              # gone for good
 
 | Field | |
 |---|---|
-| `id` | yours or a uuid; the same id replaces the record (no history: keep one with `supersedes`) |
+| `id` | yours or a uuid; the same id replaces the record and keeps its status unless the new one sets it (no history: keep one with `supersedes`) |
 | `text` | what is searched and shown; not empty |
 | `kind` | `event` · `state` · `decision` · `procedure` · `hypothesis` · `note` (default) — an open vocabulary |
 | `scope` | project, team, client; `where={"scope": ...}` |
 | `status` | `active` · `check` (for `state` that may be stale) · `superseded` · `archived`; search sees `active` and `check` unless `status=` says otherwise |
 | `supersedes` / `superseded_by` | explicit replacement only, nothing is superseded automatically |
-| `keys` | exact keys (`BUG-245`, a file path); matched case- and space-insensitively on word boundaries |
+| `keys` | exact keys (`BUG-245`, a file path); matched case- and space-insensitively on word boundaries (letters, digits and `_` are word characters) |
 | `source`, `author`, `happened_at` | where it came from, who wrote it, when it happened; `recorded_at` is set by the store |
 | `meta` | anything else (JSON) |
 
 - **Accepted** = committed: searchable at once, survives a restart; a failed check raises, nothing is half-written.
 - **Exact duplicates**: the same text (case and spaces aside) in the same scope as an active record adds nothing — `add`
-  returns the existing id. Near-duplicates are not looked for.
-- **Vectors** are stored with the model (sha256 of the ONNX file): reopening does not re-encode; a file built with another
-  model refuses to open until `rebuild=True`.
+  returns the existing id and adds the new keys to it; within one batch the last record of an id wins. Near-duplicates
+  are not looked for.
+- **Vectors** are stored with the model (sha256 of the ONNX file), its dimension, `dense_text` and the chunker version:
+  reopening does not re-encode; a file built with another of these refuses to open until `rebuild=True`, which swaps
+  vectors and settings in one transaction. A file that is not a store, or a newer schema, is refused untouched.
+- **One writer process per file.** Threads may share a `Memory`; a second `Memory` on the same file does not see the
+  first one's records in its ranking.
 - **`forget`** deletes the record, its chunks, vectors and keys, links to it, and the store's own log lines that showed it;
   SQLite `secure_delete` overwrites the freed bytes. It cannot reach a log you write elsewhere (`log=`), backups or copies
   of the file; `log_query_text=False` keeps query text out of every log.

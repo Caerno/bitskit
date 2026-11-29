@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.1 — 2026-11-29
+
+Fixes from the review of 0.5–0.8, `search.Memory` first (each with a test that failed before):
+- `forget(where=)` / `search(where=)` with a meta key a record lacks matched every record (`{"typo": None}` wiped the
+  store); now a missing key never matches. `forget("ab")` deleted records `a` and `b`: one id may be a string.
+- `add`: exact-duplicate check agreed with what is written (a duplicate of a record the batch replaces or supersedes,
+  of an archived one, or under a replaced id); `supersedes` works in any batch order and must exist; a record cannot
+  supersede itself; the same id twice in a batch — the last wins; replacing a record keeps its status and
+  `superseded_by` unless the new one sets a status; ids are strings everywhere (`0`, `1`).
+- Thread safety: every read takes the lock; a failed COMMIT rolls back and leaves the store usable.
+- The model profile also holds the dimension, `dense_text` and the chunker version; `rebuild=True` writes vectors and
+  profile in one transaction. A foreign SQLite file or a newer schema is refused before anything is created; a failed
+  open closes the file.
+- Keys: NFC-normalised, `_` is a word character. Search log lines carry `tokens_returned`; a log line the store cannot
+  write (file locked by another process) is a warning, not a failed search. A second `Memory` on the same file no longer
+  crashes `search`.
+- `MemoryTools` "remember" over `Memory`: answers with the id the store kept, and does not overwrite a known record
+  (status, kind, keys).
+
 ## 0.8.0 — 2026-11-29
 
 - `search.Memory`: a knowledge store on one SQLite file over the ranking of `Index` — record fields `kind`, `scope`,

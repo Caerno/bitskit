@@ -180,9 +180,12 @@ class MemoryTools:
         if self.on_remember:
             why = self.on_remember(rec)
             if why: return f"error: not saved: {why}", True
-        known = self.ix.get(rec["id"]) is not None
-        self.ix.add([rec]); self.stats["remembered"] += not known
-        return f"{'already known, kept' if known else 'saved'} as {rec['id']}", False
+        if self.ix.get(rec["id"]) is not None:  # kept as it is: a known record is not overwritten (status, kind, keys)
+            return f"already known, kept as {rec['id']}", False
+        got = self.ix.add([rec])  # a store may answer with the id of a record that already has this text
+        rid = got[0] if isinstance(got, list) and got else rec["id"]
+        self.stats["remembered"] += rid == rec["id"]
+        return f"{'saved' if rid == rec['id'] else 'already known, kept'} as {rid}", False
 
 
 def usage_of(response):

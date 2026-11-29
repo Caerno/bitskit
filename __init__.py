@@ -16,7 +16,7 @@ import importlib
 
 from ._deps import hint as _hint
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
