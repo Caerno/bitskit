@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 — 2026-11-29
+
+- `search.Memory`: a knowledge store on one SQLite file over the ranking of `Index` — record fields `kind`, `scope`,
+  `status`, `supersedes` / `superseded_by`, `keys`, `source`, `author`, `happened_at`, `recorded_at`, `meta`; exact keys
+  first; `where=` and `status=` filter before ranking; exact duplicates return the existing id; vectors stored with the
+  model id, so reopening does not re-encode and another model needs `rebuild=True`; `forget` with `secure_delete`; the
+  store keeps its own usage log and forgets lines that showed a forgotten record. Same search interface: `MemoryTools(mem)`.
+- `Index.search(..., allow=)`: only these ids take part — normalisation, top and "don't know" are computed over them.
+  `Index.encode` / `Index.insert`: `add` in two steps, so a store keeps the encoded form. With `allow=None` the ranking is
+  byte-for-byte the old one.
+- `nollm.Cards.search` checks `page` like `Index` (an int 1..2).
+
+**Fixed.** `nollm.as_delegate` closed a BPMN step with the canned text of an emergency policy (`_policy`,
+`emergency:<function>`, e.g. "can't answer now" while the LLM is down); such a step now goes on to the next executor.
+
 ## 0.7.0 — 2026-11-29
 
 `bitskitten.nollm` (`[nollm]`: PyYAML, PyStemmer): a bot with no LLM at run time, from a project that was never published

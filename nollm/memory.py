@@ -46,7 +46,8 @@ class Cards:
 
     def search(self, query, page=1, session=None, query_id=None, **_):
         t0 = time.time()
-        page = max(1, int(page or 1))
+        if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 2:
+            raise ValueError(f"page must be an int 1..2, got {page!r}")
         _, res = self.ix.query(str(query or ""), 2 * PAGE)
         top = res[0] if res else None
         confident = bool(top) and (top["cover"] >= self.answer_cover or (top["agree"] and top["cover"] >= self.agree_cover))

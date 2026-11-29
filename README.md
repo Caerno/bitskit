@@ -223,6 +223,42 @@ ix.add([{"id": "2", "text": "...", "meta": {...}}]); ix.get("2"); ix.remove(["2"
   `$BITSKITTEN_CACHE` or `~/.cache/bitskitten`. Any directory with `tokenizer.json` and an ONNX file with inputs
   `ids`, `mask` works as `model_dir`.
 
+## Memory store
+
+`Index` lives in the process. `Memory` keeps records in one SQLite file, with the fields a memory needs, and ranks them
+the same way (the same scores and order as `Index` on the same records):
+
+```python
+from bitskitten.search import Memory, fetch_model
+mem = Memory("memory.db", model_dir=fetch_model())
+[old] = mem.add([{"text": "Deploys run on Tuesday and Friday", "kind": "procedure", "scope": "ops", "keys": ["DEPLOY-1"]}])
+mem.search("when do we deploy", where={"scope": "ops"})       # where=: record fields and top-level meta keys
+mem.search("DEPLOY-1")                                         # an exact key comes first, above any score
+mem.add([{"text": "Deploys run on Wednesday", "supersedes": old}])   # the old one leaves the search; get(old) shows its successor
+mem.forget([old])                                              # gone for good
+```
+
+| Field | |
+|---|---|
+| `id` | yours or a uuid; the same id replaces the record (no history: keep one with `supersedes`) |
+| `text` | what is searched and shown; not empty |
+| `kind` | `event` · `state` · `decision` · `procedure` · `hypothesis` · `note` (default) — an open vocabulary |
+| `scope` | project, team, client; `where={"scope": ...}` |
+| `status` | `active` · `check` (for `state` that may be stale) · `superseded` · `archived`; search sees `active` and `check` unless `status=` says otherwise |
+| `supersedes` / `superseded_by` | explicit replacement only, nothing is superseded automatically |
+| `keys` | exact keys (`BUG-245`, a file path); matched case- and space-insensitively on word boundaries |
+| `source`, `author`, `happened_at` | where it came from, who wrote it, when it happened; `recorded_at` is set by the store |
+| `meta` | anything else (JSON) |
+
+- **Accepted** = committed: searchable at once, survives a restart; a failed check raises, nothing is half-written.
+- **Exact duplicates**: the same text (case and spaces aside) in the same scope as an active record adds nothing — `add`
+  returns the existing id. Near-duplicates are not looked for.
+- **Vectors** are stored with the model (sha256 of the ONNX file): reopening does not re-encode; a file built with another
+  model refuses to open until `rebuild=True`.
+- **`forget`** deletes the record, its chunks, vectors and keys, links to it, and the store's own log lines that showed it;
+  SQLite `secure_delete` overwrites the freed bytes. It cannot reach a log you write elsewhere (`log=`), backups or copies
+  of the file; `log_query_text=False` keeps query text out of every log.
+
 ## Memory as LLM tools
 
 ```python
@@ -237,7 +273,7 @@ answer, trace = run_anthropic(send, [{"role": "user", "content": "how do we depl
 
 `memory_search` / `memory_get` / `memory_remember` are defined once and rendered for the Anthropic Messages API and for
 OpenAI-compatible chat completions. `call(name, args)` never raises into the loop. The loops take your own
-`send(messages, tools)`: no SDK, keys or network code in this package. One `MemoryTools` per conversation: a record
+`send(messages, tools)`: no SDK, keys or network code in `bitskitten.llm` (the only download in the package is `fetch_model`). One `MemoryTools` per conversation: a record
 already shown there is not sent again. `MemoryTools.stats` counts calls, records shown and the provider's tokens; every
 turn adds a `turn` line to the usage log:
 

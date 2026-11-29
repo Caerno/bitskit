@@ -114,3 +114,16 @@ def test_log_sink_private_and_threshold_file(ix):
         assert Index(RECS[:3], encoder=ix.enc).abstain_below == 0.5
     finally:
         ix.enc.meta.clear(); ix.enc.meta.update(saved)
+
+
+def test_memory_store_ranks_like_index_and_reopens(tmp_path, ix):
+    from bitskitten.search import Memory
+    qs = ("УЗИ сердца путает", "когда деплой", "настройка группы рассылки", "TICKET-245")
+    rank = lambda r: [(x["id"], x["dense"], x["bm25"], x["text"]) for x in r["results"]]
+    with Memory(str(tmp_path / "m.db"), model_dir=MODEL) as m:
+        m.add(RECS)
+        got = [rank(m.search(q, p)) for q in qs for p in (1, 2)]
+        assert got == [rank(ix.search(q, p)) for q in qs for p in (1, 2)]
+        assert m.search("TICKET-245")["abstain"] == ix.search("TICKET-245")["abstain"]
+    with Memory(str(tmp_path / "m.db"), model_dir=MODEL) as m2:
+        assert [rank(m2.search(q, p)) for q in qs for p in (1, 2)] == got

@@ -85,3 +85,15 @@ def test_bot_turns_in_the_usage_log(bot):
     assert [r["type"] for r in log] == ["bot_turn", "bot_turn"] and log[0]["session"] == "u1" and "llm_down" in log[0]["signals"]
     rep = summary(log)["bot"]
     assert rep["turns"] == 2 and rep["llm_down_turns"] == 2 and rep["emergency_turns"] >= 1
+
+
+def test_policy_text_while_llm_down_does_not_close_a_step(tmp_path):
+    info = Bot.from_yaml(os.path.join(examples_dir(), "info.yaml"))
+    s = info.turn("гарантия на пылесос два года", None, False)
+    assert s.action == "answer" and "_policy" in s.signals          # the canned "can't answer" text of emergency.unknown
+    ext = '<bpmn:extensionElements><zeebe:properties><zeebe:property name="executor" value="nollm"/></zeebe:properties></bpmn:extensionElements>'
+    body = '<bpmn:startEvent id="s"/>' + f'<bpmn:task id="a" name="Answer">{ext}</bpmn:task><bpmn:endEvent id="e"/>' + flow("f1", "s", "a") + flow("f2", "a", "e")
+    run = Run(load(bpmn(tmp_path, "p.bpmn", proc("P", body))), data={"question": "гарантия на пылесос два года"})
+    seen = []
+    d = as_delegate(info, llm_up=False, then=lambda step, run: seen.append(step["name"]) or ("done", "agent"))
+    assert run_process(None, run, None, delegate=d) == "completed" and seen == ["Answer"]

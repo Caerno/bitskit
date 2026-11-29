@@ -29,7 +29,7 @@ def test_light_parts_without_heavy_dependencies():
         assert harmonic_score([0, 1, 1], [0, 1, 1]) == 1.0
         from bitskitten.llm import MemoryTools, run_anthropic, run_openai
         from bitskitten.process import load, Run, run_process, examples_dir
-        from bitskitten.search import Index, chunk, fetch_model
+        from bitskitten.search import Index, Memory, chunk, fetch_model
         from bitskitten.codegraph import build
         from bitskitten.nollm import Bot, Cards, as_delegate
         assert Cards([{"id": "r", "q": "Возврат товара", "a": "14 дней"}]).search("как вернуть товар")["results"][0]["id"] == "r"

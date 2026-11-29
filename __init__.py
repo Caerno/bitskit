@@ -5,7 +5,7 @@
     from bitskitten.qa import Scenario, Suite                       # numpy only
     from bitskitten.llm import MemoryTools, run_anthropic           # numpy only: memory tools for LLM agents
     from bitskitten.process import load, Run, run_process           # numpy only: an agent walking a BPMN process
-    from bitskitten.search import Index, fetch_model                # pip install 'bitskitten[search]'
+    from bitskitten.search import Index, Memory, fetch_model        # pip install 'bitskitten[search]'; Memory = on SQLite
     from bitskitten.nollm import Bot, Cards, as_delegate             # a bot with no LLM; 'bitskitten[nollm]' for YAML configs
 
 One distribution, independent parts: a name is imported only when you use it, so `import bitskitten` and the
@@ -16,7 +16,7 @@ import importlib
 
 from ._deps import hint as _hint
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
@@ -27,7 +27,7 @@ _EXPORTS = {
     "text_imperfection": "text",
     "imperfection": "output", "informer": "output", "informer_print": "output", "multicolumn": "output",
     "plot_conf_map": "output", "plot_some_scatters": "output", "img_squeeze": "output", "img_framaker": "output",
-    "Index": "search", "fetch_model": "search",
+    "Index": "search", "Memory": "search", "fetch_model": "search",
     "MemoryTools": "llm", "run_anthropic": "llm", "run_openai": "llm",
     "load_process": "process", "Run": "process", "run_process": "process",
 }

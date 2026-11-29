@@ -76,10 +76,21 @@ class Index:
     def add(self, records):
         """add records, searchable at once; a record whose id is already present replaces it; a record with empty text is skipped
         (its vector would match every query). Returns the ids added."""
-        recs = list({r["id"]: r for r in records if (r.get("text") or "").strip()}.values())  # last one wins within the batch
+        return self.insert(self.encode(records))
+
+    def encode(self, records):
+        """the slow part of add (the encoder), without touching the index: -> a dict for insert(). Records with empty text are
+        dropped; within the batch the last record of an id wins. A store keeps this dict to reopen without re-encoding."""
+        recs = list({r["id"]: r for r in records if (r.get("text") or "").strip()}.values())
         body, title, ch, own = self._parts(recs, 0)
-        D, C = self.enc(body, self.enc.dp), self.enc(ch, self.enc.dp)  # the slow part, outside the lock: searches go on meanwhile
-        nt = [self.enc.ntok(r["text"]) for r in recs]
+        D, C = self.enc(body, self.enc.dp), self.enc(ch, self.enc.dp)  # outside the lock: searches go on meanwhile
+        return {"records": recs, "title": title, "chunks": ch, "own": own, "D": D, "C": C,
+                "ntoks": [self.enc.ntok(r["text"]) for r in recs]}
+
+    def insert(self, e):
+        """put encode()'s output into the index (fast, under the lock). Returns the ids added."""
+        recs, title, ch, D, C, nt = e["records"], e["title"], e["chunks"], e["D"], e["C"], e["ntoks"]
+        own = np.asarray(e["own"], dtype=np.int64)
         with self.lock:
             old = {r["id"] for r in recs} & set(self.ids)
             if old: self.remove(old)
@@ -122,39 +133,51 @@ class Index:
     def __len__(self):
         return len(self.ids)
 
-    def _rank(self, query):
+    def _rank(self, query, allow=None):
         q = self.enc([query], self.enc.qp, bs=1)[0]; bt = tokens(query)
         sd = self.D @ q; sb = self.bm.scores(bt) if bt else np.zeros(len(self.ids), np.float32)
-        S = fuse(sd, sb, self.w, self.k) if bt else sd  # no words for BM25 (only symbols): dense alone
-        top = [int(x) for x in np.argsort(-S)[:self.depth]]
-        cd = self.C @ q; cs = fuse(cd, self.bmc.scores(bt), self.w, self.k) if bt else cd
+        cd = self.C @ q
+        if allow is None:
+            S = fuse(sd, sb, self.w, self.k) if bt else sd  # no words for BM25 (only symbols): dense alone
+            top = [int(x) for x in np.argsort(-S)[:self.depth]]
+            cs = fuse(cd, self.bmc.scores(bt), self.w, self.k) if bt else cd
+            d1, b1 = float(sd.max()), float(sb.max())
+        else:  # only the allowed records take part: normalisation, top and "don't know" over them (BM25 idf stays corpus-wide)
+            idx = np.array([i for i, x in enumerate(self.ids) if x in allow], dtype=np.int64)
+            S = fuse(sd[idx], sb[idx], self.w, self.k) if bt else sd[idx]
+            top = [int(idx[x]) for x in np.argsort(-S)[:self.depth]]
+            jc = np.where(np.isin(self.own, idx))[0]
+            cs = np.zeros_like(cd)
+            cs[jc] = fuse(cd[jc], self.bmc.scores(bt)[jc], self.w, self.k) if bt else cd[jc]
+            d1, b1 = float(sd[idx].max()), float(sb[idx].max())
 
         def pick(r):  # best chunk of record r; all its chunks outside the chunk top-100 (fused 0) -> by raw cosine
             j = np.where(self.own == r)[0]; v = cs[j]
             return int(j[np.argmax(v)]) if v.max() > 0 else int(j[np.argmax(cd[j])])
         best = {r: pick(r) for r in top}
         raw = {r: (float(sd[r]), float(sb[r])) for r in top}
-        return top, best, raw, float(sd.max()), float(sb.max())
+        return top, best, raw, d1, b1
 
-    def search(self, query, page=1, query_id=None, session=None):
+    def search(self, query, page=1, query_id=None, session=None, allow=None):
+        """allow: ids that may be found (a filter before ranking); None = all"""
         with self.lock:
-            return self._search(query, page, query_id, session)
+            return self._search(query, page, query_id, session, None if allow is None else frozenset(allow))
 
-    def _search(self, query, page, query_id, session):
+    def _search(self, query, page, query_id, session, allow=None):
         t0 = time.time(); query = (query or "").strip()
         pages = -(-self.depth // self.page_size)
         if isinstance(page, bool) or not isinstance(page, (int, np.integer)) or not 1 <= page <= pages:
             raise ValueError(f"page must be an int 1..{pages}, got {page!r}")
-        if not query or not self.ids:
+        if not query or not self.ids or (allow is not None and not any(x in allow for x in self.ids)):
             out = {"query_id": None, "results": [], "page": page, "has_more": False, "abstain": True, "dense_top1": None, "bm25_top1": None}
             self._log(query, out, t0, session); return out
         qid = query_id or hashlib.sha1(query.encode()).hexdigest()[:12]
         hit = self.cache.get(qid)
-        if hit is None or hit[0] != query:  # same query_id with another query: rank anew, never serve the old ranking
-            hit = self.cache[qid] = (query, self._rank(query))
+        if hit is None or hit[0] != query or hit[1] != allow:  # another query or filter under this id: rank anew
+            hit = self.cache[qid] = (query, allow, self._rank(query, allow))
             while len(self.cache) > CACHE: self.cache.popitem(last=False)
         self.cache.move_to_end(qid)
-        top, best, raw, d1, b1 = hit[1]
+        top, best, raw, d1, b1 = hit[2]
         res = []
         P = self.page_size
         for pos, r in enumerate(top[(page - 1) * P: page * P], start=(page - 1) * P + 1):

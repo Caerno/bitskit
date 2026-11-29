@@ -7,10 +7,13 @@ and an honest "nothing found" (abstain).
     ix.search("query", page=2, query_id=...)    # places 6-10
     ix.add([...]); ix.get(id); ix.remove([id])
 
+`Memory("memory.db", model_dir=...)` keeps records on SQLite with kind, scope, status, keys and supersedes, same interface.
+
 Needs `pip install 'bitskitten[search]'` (onnxruntime, tokenizers) for the encoder; BM25 and `chunk` by characters need numpy only.
 """
 from .chunk import chunk
 from .index import Index, strip_header
 from .model import fetch_model
+from .memory import Memory
 
-__all__ = ["Index", "chunk", "strip_header", "fetch_model"]
+__all__ = ["Index", "Memory", "chunk", "strip_header", "fetch_model"]
