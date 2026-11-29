@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.2 — 2026-11-29
+
+More fixes from the review of 0.5–0.8, each with a test that failed before:
+- `metrics.confusion` / `harmonic_score` refuse what sklearn refuses again (0.5.0 dropped sklearn and its checks): one-hot
+  or 2-D input, probabilities as predictions, NaN or None, empty input, numbers against strings, `labels` none of which
+  is in `y_true`. On valid input the matrix equals sklearn's (3 000 random cases).
+- Flat drop-in (`metrics.py`, `bandit.py`, `_deps.py` side by side, `import metrics`): `harmonic_scorer` and
+  `ThompsonScheduler.report()` work again.
+- `qa.simulate` keeps `state`, `slots` and `signals` of any step object with `text` — a `nollm.Session` turn was turned
+  into the string `"Step(text=...)"`.
+- `nollm.Cards.add`: plain text is the card's question as well as its answer, so a record saved by an LLM through
+  `MemoryTools` is found by its own words; `add` returns the ids.
+- `nollm.as_delegate`: the step summary is the bot's answer without the emergency banner or a greeting (new
+  `Step.body`); the outcome is matched case-insensitively, and a step with boundary events (timer, error) takes its one
+  normal outcome.
+- A bot with `llm.mode: none` no longer marks its turns `llm_down`.
+- `llm.report`: "emergency policy applied" counts the turns a policy answered (`_policy`, `emergency:<fn>`,
+  `closed:<fn>`), not the banner; non-string signals do not crash it; searches whose engine does not count tokens
+  (`nollm.Cards`) are left out of the token sum instead of counting as 0.
+
 ## 0.8.1 — 2026-11-29
 
 Fixes from the review of 0.5–0.8, `search.Memory` first (each with a test that failed before):

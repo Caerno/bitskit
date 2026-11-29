@@ -17,7 +17,8 @@ PAGE = 5  # places per page, 2 pages per ranking, as in bitskitten.search.Index
 
 
 def card_text(card):
-    return "\n".join(x for x in (str(card.get("q") or ""), str(card.get("a") or "")) if x)
+    q, a = str(card.get("q") or ""), str(card.get("a") or "")
+    return "\n".join(x for x in (q, a if a != q else "") if x)
 
 
 class Cards:
@@ -67,12 +68,15 @@ class Cards:
         return {"id": c["id"], "text": card_text(c), "meta": {k: v for k, v in c.items() if k not in ("id",)}}
 
     def add(self, records):
-        """upsert {id, text, meta?}: meta with q / a keeps the card's fields; plain text becomes the answer"""
+        """upsert {id, text, meta?}: meta with q / a keeps the card's fields; plain text becomes both the question (what
+        is searched) and the answer. Returns the ids."""
+        out = []
         for r in records:
-            c = dict(r.get("meta") or {}); c["id"] = str(r["id"])
-            if "q" not in c and "a" not in c: c["a"] = str(r.get("text") or "")
+            c = dict(r.get("meta") or {}); c["id"] = str(r["id"]); out.append(c["id"])
+            if "q" not in c and "a" not in c: c["q"] = c["a"] = str(r.get("text") or "")
             self.cards = [x for x in self.cards if x["id"] != c["id"]] + [c]
         self._build()
+        return out
 
     def remove(self, ids):
         ids = {str(i) for i in ids}

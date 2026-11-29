@@ -22,6 +22,9 @@ def load(paths):
 def _med(xs): return statistics.median(xs) if xs else None
 
 
+def _signals(r): return [str(x) for x in r.get("signals") or [] if x is not None]
+
+
 def summary(records, price=None):
     """records: log dicts. Search lines (type "search", or no type: older logs), "turn" lines (LLM turns with memory tools),
     "step" lines (process steps) and "bot_turn" lines (the no-LLM bot) are counted apart."""
@@ -34,12 +37,12 @@ def summary(records, price=None):
         q = re.sub(r"\s+", " ", (r.get("query") or "").lower()).strip()
         if not q or r.get("page", 1) != 1: continue
         repeats += q in seen[r.get("session")]; seen[r.get("session")].add(q)
-    tok = [r.get("tokens_returned") or 0 for r in s]
+    tok = [r["tokens_returned"] for r in s if isinstance(r.get("tokens_returned"), (int, float))]  # engines that do not count: left out
     out = {"searches": len(s), "sessions": len({r.get("session") for r in s}),
            "page2": sum(r.get("page") == 2 for r in s), "abstain": sum(bool(r.get("abstain")) for r in s),
            "empty": sum(not r.get("results") for r in s), "repeated_query": repeats if any(r.get("query") for r in s) else None,
            "results_per_search": _med([len(r.get("results") or []) for r in s]),
-           "tokens_returned_sum": sum(tok), "tokens_returned_median": _med(tok), "ms_median": _med([r.get("ms") or 0 for r in s]),
+           "tokens_returned_sum": sum(tok) if tok else None, "tokens_returned_median": _med(tok), "tokens_counted": len(tok), "ms_median": _med([r.get("ms") or 0 for r in s]),
            "top_ids": Counter(x[1] for r in s for x in (r.get("results") or [])[:1]).most_common(5)}
     if t:
         n = len(t); S = lambda k: sum(r.get(k) or 0 for r in t)
@@ -71,8 +74,9 @@ def summary(records, price=None):
     if bt:
         out["bot"] = {"turns": len(bt), "sessions": len({r.get("session") for r in bt}),
                       "actions": dict(Counter(r.get("action") for r in bt).most_common()),
-                      "llm_down_turns": sum(any(x == "llm_down" for x in r.get("signals") or []) for r in bt),
-                      "emergency_turns": sum(any(x.split(":")[0] == "emergency" for x in r.get("signals") or []) for r in bt)}
+                      "llm_down_turns": sum("llm_down" in _signals(r) for r in bt),
+                      # a policy answered instead of a skill (_policy, emergency:<fn>, closed:<fn>); the banner alone is not one
+                      "emergency_turns": sum(any(x == "_policy" or x.startswith(("emergency:", "closed:")) for x in _signals(r)) for r in bt)}
     return out
 
 
@@ -81,8 +85,10 @@ def render(d, title=None):
     L.append(f"searches {d['searches']} in {d['sessions']} sessions; page 2: {d['page2']}; \"don't know\": {d['abstain']}; "
              f"empty: {d['empty']}" + (f"; same query again: {d['repeated_query']}" if d["repeated_query"] is not None else ""))
     if d["searches"]:
-        L.append(f"returned per search: median {d['results_per_search']} records, {d['tokens_returned_median']} tokens "
-                 f"(sum {d['tokens_returned_sum']}); median {d['ms_median']} ms")
+        n, c = d["searches"], d.get("tokens_counted", d["searches"])
+        tok = (f"{d['tokens_returned_median']} tokens (sum {d['tokens_returned_sum']}" + (f", counted in {c} of {n} searches" if c < n else "") + ")"
+               if c else "tokens not logged")
+        L.append(f"returned per search: median {d['results_per_search']} records, {tok}; median {d['ms_median']} ms")
     t = d.get("turns")
     if t:
         L.append(f"turns with memory tools {t['n']}: answered {t['answered']}, cited a shown record {t['cited_any']}; tool calls {t['tool_calls']} "

@@ -3,12 +3,41 @@ loads scikit-learn when first used."""
 import numpy as np
 
 
+def _labels(y, name):
+    """1-D class labels or ValueError, as sklearn: no one-hot or 2-D input, no probabilities or other non-integer floats,
+    no NaN or None, not empty"""
+    a = np.asarray(y)
+    if a.ndim > 2 or (a.ndim == 2 and a.shape[1] != 1):
+        raise ValueError(f"{name}: class labels expected, got shape {a.shape} (one-hot or probabilities: take argmax first)")
+    a = a.ravel()
+    if a.size == 0:
+        raise ValueError(f"{name} is empty")
+    if a.dtype.kind == "f":
+        if np.isnan(a).any(): raise ValueError(f"{name} contains NaN")
+        if (a != np.round(a)).any(): raise ValueError(f"{name}: continuous values, class labels expected (probabilities: threshold first)")
+    elif a.dtype.kind == "O":
+        if any(v is None or (isinstance(v, float) and v != v) for v in a.tolist()): raise ValueError(f"{name} contains None or NaN")
+    return a
+
+
+def _kind(a):
+    if a.dtype.kind in "biuf": return "num"
+    if a.dtype.kind in "US": return "str"
+    ks = {"str" if isinstance(v, str) else "num" for v in a.tolist()}
+    return ks.pop() if len(ks) == 1 else "mixed"
+
+
 def confusion(y_true, y_pred, labels=None):
     '''Square confusion matrix, rows = true class, columns = predicted, as `sklearn.metrics.confusion_matrix`:
-    classes = sorted union of both, or `labels` in the given order (samples with other labels are not counted).'''
-    yt, yp = np.asarray(y_true).ravel(), np.asarray(y_pred).ravel()
+    classes = sorted union of both, or `labels` in the given order (samples with other labels are not counted).
+    Raises ValueError where sklearn does: one-hot or 2-D input, probabilities, NaN, empty, strings against numbers, labels
+    none of which is in y_true.'''
+    yt, yp = _labels(y_true, "y_true"), _labels(y_pred, "y_pred")
     if yt.shape != yp.shape:
         raise ValueError(f"y_true and y_pred differ in length: {yt.shape[0]} and {yp.shape[0]}")
+    kt, kp = _kind(yt), _kind(yp)
+    if "num" in (kt, kp) and "str" in (kt, kp):
+        raise ValueError(f"mix of label types (string and number): {yt[:3].tolist()} and {yp[:3].tolist()}")
     if labels is None:
         labs, inv = np.unique(np.concatenate([yt, yp]), return_inverse=True)
         q, n = len(labs), len(yt)
@@ -19,6 +48,8 @@ def confusion(y_true, y_pred, labels=None):
         raise ValueError("labels is empty")
     idx = {v: i for i, v in enumerate(labs)}
     i = np.array([idx.get(v, -1) for v in yt.tolist()]); j = np.array([idx.get(v, -1) for v in yp.tolist()])
+    if not (i >= 0).any():
+        raise ValueError("none of labels is in y_true")
     ok = (i >= 0) & (j >= 0)
     q = len(labs)
     return np.bincount(i[ok] * q + j[ok], minlength=q * q).reshape(q, q)
@@ -57,7 +88,8 @@ def harmonic_score(y_true, y_pred, labels=None):
 
 def __getattr__(name):
     if name == "harmonic_scorer":  # a scikit-learn scorer: built on first use, so the module stays numpy-only
-        from ._deps import need
+        try: from ._deps import need
+        except ImportError: from _deps import need  # flat drop-in: metrics.py and _deps.py side by side
         scorer = need("sklearn.metrics", "harmonic_scorer").make_scorer(harmonic_score)
         globals()[name] = scorer
         return scorer

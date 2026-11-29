@@ -36,6 +36,7 @@ class Step:
     memory: dict = field(default_factory=dict)   # отдать в следующий turn()
     slots: dict = field(default_factory=dict)    # итог формы / выбранный вариант
     signals: list = field(default_factory=list)  # навыки, аварийный режим, form_done:<id> …
+    body: str = None  # text без префиксов (баннер аварийного режима, приветствие); None = весь text
 
     @property
     def state(self):  # совместимость с bitskitten.qa.BotStep (там state — имя состояния)
@@ -314,7 +315,7 @@ class Bot:
             signals.append("emergency")
         elif up:
             st["banner"] = False
-        if not up:
+        if not up and self.llm["mode"] != "none":
             signals.append("llm_down")
 
         # отложенный вопрос «позвать сотрудника?»
@@ -413,7 +414,8 @@ class Bot:
             texts = [t for t in texts if t]  # префиксы (баннер не нужен — LLM жива) остаются, если есть
         st["last"] = norm[:200]
         st["ev"] = st["ev"][-self.max_events:]
-        return Step(text="\n".join(texts).strip(), action=act, memory=st, slots=slots, signals=sig)
+        body = "\n".join(p.text for p in outs if p.text and not p.prefix).strip()
+        return Step(text="\n".join(texts).strip(), action=act, memory=st, slots=slots, signals=sig, body=body)
 
 
 class Session:

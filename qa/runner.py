@@ -61,8 +61,9 @@ def simulate(scenario: Scenario, bot: Bot, user: Any, *, run_id: Optional[str] =
             run.status = "error"
             run.final_context = {"state": state, "slots": slots, "error": f"{type(e).__name__}: {e}"}
             return run
-        if not isinstance(step, BotStep):
-            step = BotStep(str(step))
+        if not isinstance(step, BotStep):  # a str, or any object with text (and state, slots, signals: nollm.Step)
+            step = (BotStep(str(step.text), getattr(step, "state", None), dict(getattr(step, "slots", None) or {}),
+                            list(getattr(step, "signals", None) or [])) if hasattr(step, "text") else BotStep(str(step)))
         state = step.state if step.state is not None else state
         slots = dict(step.slots) if step.slots else slots
         turn = Turn(n, msg, step.text, state_after=state, slots_after=dict(slots),

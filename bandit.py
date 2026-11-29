@@ -251,7 +251,8 @@ class ThompsonScheduler:
 
     def report(self, *, k: int = 3):
         """`rows()` as a pandas DataFrame (needs pandas)."""
-        from ._deps import need
+        try: from ._deps import need
+        except ImportError: from _deps import need  # flat drop-in: bandit.py and _deps.py side by side
         return need("pandas", "ThompsonScheduler.report").DataFrame(self.rows(k=k))
 
     def run(self, run_once, *, budget: int, k: int = 3):
