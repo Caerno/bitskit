@@ -14,7 +14,7 @@ cannot be taken moves to <queue>/rejected/ as it is, the reason next to it.
 
 --registry: JSON {"kinds": [...], "scopes": {name: {"aliases": [...], "kinds": [...]}}} ("rooms" / "wings" are read too); then
 a new record must name a registered scope and kind. The file is read at every write."""
-import argparse, contextlib, difflib, hashlib, json, os, re, sys, threading, time
+import argparse, calendar, contextlib, difflib, hashlib, json, os, re, sys, threading, time
 
 from ._deps import missing
 from .llm.tools import FactTools, MemoryTools, OVERVIEW, RIGHTS, _obj, _unknown
@@ -32,11 +32,16 @@ def registry_check(path):
     """-> check(record) -> None if its scope and kind are registered, else the reason to refuse it (for the writer to read)"""
     def check(rec):
         try:
-            with open(path, encoding="utf-8-sig") as fh:
-                reg = json.load(fh)
-            scopes = dict(reg.get("scopes") or reg.get("wings") or {})
-        except (OSError, ValueError, TypeError, AttributeError) as e:
-            raise RegistryError(f"registry {path}: {e}") from e
+            return judge(rec)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:  # unreadable or of another shape
+            raise RegistryError(f"registry {path}: {type(e).__name__}: {e}") from e
+
+    def judge(rec):
+        with open(path, encoding="utf-8-sig") as fh:
+            reg = json.load(fh)
+        scopes = dict(reg.get("scopes") or reg.get("wings") or {})
+        if not all(isinstance(v, dict) for v in scopes.values()): raise ValueError("every scope must be an object")
+        if not isinstance(reg.get("kinds") or reg.get("rooms") or [], list): raise ValueError("kinds must be a list")
         scope, kind = rec.get("scope"), rec.get("kind")
         known = ", ".join(sorted(scopes))
         if not scope: return f"give scope and kind; registered scopes: {known}"
@@ -55,7 +60,8 @@ def registry_check(path):
 
 # queue ------------------------------------------------------------------------------------------------------------------
 def pending(queue):
-    """queue files in the order they were written (names starting with a dot are being written or are state)"""
+    """queue files by name, which is the order they were written when the names start with the time (names starting with
+    a dot are being written or are state)"""
     try:
         return sorted(n for n in os.listdir(queue) if n.endswith(".json") and not n.startswith("."))
     except OSError:
@@ -63,12 +69,23 @@ def pending(queue):
 
 
 def utc(stamp):
-    """a local time without a zone ("2026-12-07T14:05:00", fraction allowed) or epoch seconds -> "...Z" in UTC, as the store
-    writes recorded_at, so that "newest first" holds across both; anything else is kept as it is"""
-    if isinstance(stamp, (int, float)): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
-    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?", str(stamp or ""))
-    if not m: return stamp or None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))))
+    """the time of a queue file -> "...Z" in UTC, as the store writes recorded_at, so that "newest first" holds across both:
+    epoch seconds (or milliseconds), an ISO time with a zone, or a local one without; anything else is kept as it is"""
+    try:
+        if isinstance(stamp, (int, float)):
+            secs = stamp
+            while 1e11 < secs < 1e20: secs /= 1000  # milli-, micro- or nanoseconds
+        else:
+            m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d(?::?\d\d)?)?", str(stamp or ""))
+            if not m: return stamp if re.match(r"\d{4}-\d\d", str(stamp or "")) else None  # "yesterday" would sort on top
+            t, zone = time.strptime(f"{m[1]}T{m[2]}", "%Y-%m-%dT%H:%M:%S"), m[4]
+            if zone is None: secs = time.mktime(t)
+            else:
+                east = 0 if zone == "Z" else (int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)) * (60 if zone[0] == "+" else -60)
+                secs = calendar.timegm(t) - east
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
+    except (OverflowError, OSError) as e:
+        raise ValueError(f"queued_at {stamp!r} is not a time") from e
 
 
 def queue_record(name, item):
@@ -115,15 +132,20 @@ def _reject(queue, name, why):
 
 def drain(queue, memory, check=None, duplicate_at=None):
     """store the queue -> {"stored", "known", "rejected"}. A file is removed only after its record is committed; one that cannot
-    be taken moves to queue/rejected/. A near duplicate is stored and marked (meta "dup_of"), not dropped."""
+    be taken moves to queue/rejected/. With duplicate_at, a record that is a copy of one of its scope, or shares that part
+    of its words, is stored all the same and marked (meta "dup_of")."""
     out = {"stored": 0, "known": 0, "rejected": 0}
     if not os.path.isdir(queue): return out
     with _locked(queue) as ours:
         for name in pending(queue) if ours else []:
             path, why = os.path.join(queue, name), None
             try:
-                with open(path, encoding="utf-8-sig") as fh:
-                    rec = queue_record(name, json.load(fh))
+                with open(path, "rb") as fh:
+                    raw = fh.read()
+            except OSError:  # gone, or not a file we can read: it waits, the ones behind it do not
+                continue
+            try:
+                rec = queue_record(name, json.loads(raw.decode("utf-8-sig")))
                 why = check(rec) if check else None
                 if why is None:
                     old = memory.get(rec["id"])
@@ -134,12 +156,10 @@ def drain(queue, memory, check=None, duplicate_at=None):
                     if old is not None:
                         out["known"] += 1
                     else:
-                        near = memory.similar(rec["text"], where={"scope": rec["scope"]}, top=1) if duplicate_at else []
-                        if near and near[0]["similarity"] >= duplicate_at:
-                            rec["meta"] = {"dup_of": near[0]["id"], "dup_similarity": near[0]["similarity"]}
+                        near = memory.similar(rec["text"], where={"scope": rec["scope"]}) if duplicate_at else []
+                        like = next((x for x in near if x["copy"] or x["overlap"] >= duplicate_at), None)
+                        if like: rec["meta"] = {"dup_of": like["id"], "dup_overlap": like["overlap"]}
                         out["stored" if memory.add([rec])[0] == rec["id"] else "known"] += 1
-            except FileNotFoundError:
-                continue
             except (ValueError, KeyError, TypeError, AttributeError) as e:  # a bad file; a failing store or registry raises: kept
                 why = f"{type(e).__name__}: {e}"
             if why:
@@ -257,7 +277,8 @@ def parser():
     ap.add_argument("--drain-every", type=float, default=30, help="seconds between looks at the queue")
     ap.add_argument("--depth", type=int, default=15, help="the most results one query can give")
     ap.add_argument("--abstain-below", type=float, help='"don\'t know" under this cosine; default: the model\'s')
-    ap.add_argument("--duplicate-at", type=float, help="refuse (queue: mark) a record this similar to a stored one")
+    ap.add_argument("--duplicate-at", type=float,
+                    help="queue: mark (never drop) a record sharing this part of its words with one of its scope, e.g. 0.9")
     ap.add_argument("--max-chars", type=int, default=20000, help="the longest record memory_remember takes")
     ap.add_argument("--log", help="usage log, JSONL")
     return ap
@@ -274,7 +295,7 @@ def setup(a):
     check = registry_check(a.registry) if a.registry else None
     if check: check({})  # a wrong path or broken JSON stops the start, not the first write
     parts = [MemoryTools(memory, rights=rights & set(RIGHTS), on_remember=check, dedupe=False, one_search_per_turn=False,
-                         max_chars=a.max_chars, duplicate_at=a.duplicate_at)]
+                         max_chars=a.max_chars)]
     facts = Facts(a.facts) if a.facts else None
     if facts is not None:
         parts.append(FactTools(facts, rights=rights & {"read", "write"}))
@@ -296,6 +317,7 @@ def setup(a):
 def main(argv=None):
     import asyncio
     a = parser().parse_args(argv)
+    if sys.version_info < (3, 10): raise SystemExit("bitskitten.mcp_server needs Python 3.10 or newer, as the MCP SDK does")
     try:
         from mcp.server.stdio import stdio_server
     except ModuleNotFoundError as e:

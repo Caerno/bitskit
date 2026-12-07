@@ -4,10 +4,10 @@
 
 - `facts.Facts`: facts with a time window (subject - predicate - object, valid from/to) on SQLite; `query(as_of=)`,
   `invalidate`, `timeline`, `stats`. All SQL is in `SQLiteFacts`; `Facts(store=)` takes another.
-- `search.Memory`: `records(where=, limit=)` (newest first, no query), `count(by=, where=)`, `similar(text)` (near
-  duplicates). The schema and the ranking are unchanged.
+- `search.Memory`: `records(where=, limit=)` (newest first, no query), `count(by=, where=)`, `similar(text)` (the
+  closest records, and which of them are copies of the text). The schema and the ranking are unchanged.
 - `llm.MemoryTools(rights=)` over a store: scope/kind filters and `limit`, recent records, overview, duplicate check,
-  supersedes, statuses, deletion; `max_chars=`, `duplicate_at=`. Without `rights=` nothing changes. `llm.FactTools`.
+  supersedes, statuses, deletion; `max_chars=`. Without `rights=` nothing changes. `llm.FactTools`.
 - `mcp_server`: memory, facts and BPMN processes as an MCP server on stdio, with rights, a registry of scopes and kinds
   and a queue folder it takes records from. New extra `[mcp]` (Python >= 3.10).
 

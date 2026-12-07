@@ -260,8 +260,11 @@ mem.forget([old])                                              # gone for good
 - **Exact duplicates**: the same text (case and spaces aside) in the same scope as an active record adds nothing — `add`
   returns the existing id and adds the new keys to it; within one batch the last record of an id wins. `add` does not look
   for near-duplicates; `similar(text)` does, when asked.
-- **Without a query:** `records(where=, limit=)` gives the newest records, `count(by="scope", where=)` counts them,
-  `similar(text)` gives the closest ones with a cosine every chunk of the text reaches.
+- **Without a query:** `records(where=, limit=)` gives the newest records, `count(by="scope", where=)` counts them.
+- **Is it already there?** `similar(text)` gives the closest records and says of each whether it is a `copy`: the whole
+  record is this text (case, spaces, ё, the style of quotes and dashes and the final full stop aside). `overlap` (words in
+  common) and `similarity` (cosine) only rank: both stay high when one number or one decisive word changes, so nothing is
+  refused or dropped on them.
 - **Vectors** are stored with the model (sha256 of the ONNX file), its dimension, `dense_text` and the chunker version:
   reopening does not re-encode; a file built with another of these refuses to open until `rebuild=True`, which swaps
   vectors and settings in one transaction. A file that is not a store, or a newer schema, is refused untouched.
@@ -285,7 +288,7 @@ facts.timeline("billing"); facts.stats()
 ```
 
 A fact is subject - predicate - object with a window it was true in; nothing is deleted when it stops being true. Names
-match without case, a space and `_` are the same. Dates are ISO strings, both ends of a window count (on the day of a
+match without case, a space and `_` are the same. Dates are ISO strings compared as strings, so give full ones; both ends of a window count (on the day of a
 change `as_of` sees both facts); "current" means that no end is recorded. All SQL is in `SQLiteFacts`: `Facts(store=)` takes another object with
 the same methods.
 
@@ -316,7 +319,7 @@ injection.
 
 Over a `Memory`, `rights=` gives the whole set: `MemoryTools(mem, rights=("read", "write", "delete"))` adds scope and kind
 filters to search, `memory_recent`, `memory_overview`, `memory_check_duplicate` (read), `memory_set_status` and
-supersedes (write), `memory_forget` (delete). `duplicate_at=` makes `memory_remember` refuse a near copy.
+supersedes (write), `memory_forget` (delete). `memory_remember` answers a copy as already known.
 `FactTools(facts, rights=("read", "write"))` is the same for facts: `fact_query`, `fact_timeline`, `fact_stats`,
 `fact_add`, `fact_invalidate`.
 
@@ -324,7 +327,7 @@ supersedes (write), `memory_forget` (delete). `duplicate_at=` makes `memory_reme
 
 ```bash
 python -m bitskitten.mcp_server --db memory.db --facts facts.db --rights read,write,delete,process \
-    --process processes/ --registry scopes.json --queue queue/ --duplicate-at 0.98
+    --process processes/ --registry scopes.json --queue queue/ --duplicate-at 0.9
 ```
 
 The tools above over stdio, plus `process_start` / `process_status` / `process_complete` for the BPMN files given
@@ -332,8 +335,9 @@ The tools above over stdio, plus `process_start` / `process_status` / `process_c
 several clients share it. Hooks and scripts that must not wait for a model drop JSON files into `--queue`
 (`{"args": {"wing", "room", "content", "added_by"}, "queued_at"}`; write under a dot name and rename); the server stores
 them whatever `--rights` says, and what it cannot take moves to `queue/rejected/` byte for byte, the reason next to it. `--registry` (`{"kinds": [...], "scopes": {name: {"aliases", "kinds"}}}`)
-makes a new record name a registered scope and kind. `--abstain-below` and `--duplicate-at` depend on the model: check
-them on your own records. The server has no authentication: it is for stdio and a loopback proxy.
+makes a new record name a registered scope and kind. The queue stores what it is given and marks a record that is a copy,
+or shares `--duplicate-at` of its words with one of its scope (shown as "much like <id>"). `--abstain-below` depends on
+the model: check it on your own records. The server has no authentication: it is for stdio and a loopback proxy.
 
 ## Agent on a BPMN process
 

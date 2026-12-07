@@ -40,15 +40,17 @@ def test_records_and_count(mem):
 
 
 def test_similar(mem, tmp_path):
-    near = mem.similar("Deploys run on Tuesday and Friday after the review")
-    assert near[0]["id"] == "d1" and near[0]["similarity"] > 0.999 and len(near) == 3
-    assert mem.similar("Deploys run on Tuesday and Friday after the review", where={"scope": "hr"})[0]["id"] == "d3"
-    assert mem.similar("") == []
+    text = "Deploys run on Tuesday and Friday after the review"
+    near = mem.similar(text)
+    assert near[0]["id"] == "d1" and near[0]["copy"] and near[0]["overlap"] == 1.0 and near[0]["similarity"] > 0.999
+    assert len(near) == 3 and [r["copy"] for r in near[1:]] == [False, False]
+    assert mem.similar(text, where={"scope": "hr"})[0]["id"] == "d3"
+    assert mem.similar("") == [] and mem.similar("!!!") == []
     with Memory(str(tmp_path / "empty.db"), encoder=Fake()) as empty:
         assert empty.similar("anything") == [] and empty.records() == [] and empty.count(by="scope") == {}
 
 
-def test_similar_counts_the_weakest_chunk(tmp_path):
+def test_similarity_is_that_of_the_weakest_chunk(tmp_path):
     class Small(Fake):
         maxlen = 12  # words per chunk
     first = "alpha beta gamma delta epsilon zeta eta theta iota"
@@ -56,7 +58,58 @@ def test_similar_counts_the_weakest_chunk(tmp_path):
     with Memory(str(tmp_path / "c.db"), encoder=Small()) as m:
         m.add([{"id": "short", "text": first}])
         assert m.similar(first)[0]["similarity"] > 0.999
-        assert m.similar(both)[0]["similarity"] < 0.9  # it says more than the record does
+        assert m.similar(both)[0]["similarity"] < 0.9 and not m.similar(both)[0]["copy"]  # it says more than the record does
+
+
+STORED = ("The nightly backup of the billing database runs at 02:00 and keeps 14 copies. Do not delete the old copies by hand. "
+          "The job reads config_prod.yaml; the lag alert fires when it is < 200 ms and the clock is -3 hours off, default is []. "
+          "Отчёт о сбое на тестовой базе «оплаты» ещё не готов.")
+
+
+@pytest.mark.parametrize("text", [
+    STORED,
+    STORED.upper(),
+    STORED.replace("ё", "е").replace("«", '"').replace("»", '"'),
+    STORED.rstrip("."),
+    "  " + STORED.replace(". ", ".\n"),
+])
+def test_a_copy_is_the_whole_record(tmp_path, text):
+    with Memory(str(tmp_path / "n.db"), encoder=Fake()) as m:
+        m.add([{"id": "base", "text": STORED}])
+        assert m.similar(text, top=1)[0]["copy"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("14 copies", "30 copies"), ("config_prod.yaml", "config_dev.yaml"), ("тестовой", "боевой"), ("Do not delete", "Do delete"),
+    ("< 200 ms", "> 200 ms"), ("-3 hours", "+3 hours"), ("[]", "{}"), ("config_prod.yaml;", "config_prod.yaml,"),
+    ("by hand. The job", "by hand? The job"), (" Do not delete the old copies by hand.", ""),
+    (STORED[:STORED.index("Do not")], ""),
+])
+def test_anything_less_or_other_is_not_a_copy(tmp_path, old, new):
+    assert old in STORED
+    with Memory(str(tmp_path / "n.db"), encoder=Fake()) as m:
+        m.add([{"id": "base", "text": STORED}])
+        assert not m.similar(STORED.replace(old, new), top=1)[0]["copy"]
+
+
+def test_a_marked_record_is_a_record_like_any_other(mem):
+    mem.add([{"id": "m1", "text": "Deploys run on Tuesday and Friday after the review, says the wiki", "scope": "ops",
+              "meta": {"dup_of": "d1", "dup_overlap": 0.9}}])
+    mt = tools(mem)
+    found = mt.call("memory_search", {"query": "Deploys on Tuesday, says the wiki"})[0]
+    assert "id=m1" in found and "much like d1" in found
+    got = mt.call("memory_get", {"id": "m1"})[0]
+    assert "says the wiki" in got and "much like d1" in got
+    assert "much like d1" in mt.call("memory_recent", {"scope": "ops"})[0]
+
+
+def test_a_known_text_that_supersedes_replaces(mem):
+    mt = tools(mem)
+    first = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops"})[0].split()[-1]
+    other = mt.call("memory_remember", {"text": "Releases are never frozen, ship at any time", "scope": "ops"})[0].split()[-1]
+    text, err = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops", "supersedes": other})
+    assert not err and mem.get(other)["status"] == "superseded" and mem.get(other)["superseded_by"] == first
+    assert mem.get(first)["status"] == "active" and mem.count(status=None) == 5
 
 
 def test_rights_decide_the_tools(mem):
@@ -92,7 +145,7 @@ def test_search_filters_and_limit(mem):
 
 
 def test_remember_with_fields_limits_and_duplicates(mem):
-    mt = tools(mem, max_chars=200, duplicate_at=0.97)
+    mt = tools(mem, max_chars=200)
     text, err = mt.call("memory_remember", {"text": "Backups are copied to another region daily", "scope": "ops", "kind": "findings",
                                             "keys": ["BUG-7"], "author": "bot"})
     rid = text.split()[-1]
@@ -101,9 +154,9 @@ def test_remember_with_fields_limits_and_duplicates(mem):
     assert "keys: bug-7" in mt.call("memory_get", {"id": rid})[0]
     again = mt.call("memory_remember", {"text": "Backups are copied to another region daily", "scope": "ops"})
     assert again == (f"already known, kept as {rid}", False)
-    text, err = mt.call("memory_remember", {"text": "Backups are copied to another region daily!", "scope": "ops"})
-    assert err and "nearly the same as " + rid in text and mem.count() == 4
-    text, err = mt.call("memory_remember", {"text": "Backups are copied to another region daily!", "scope": "ops", "supersedes": rid})
+    copy = mt.call("memory_remember", {"text": "Backups are copied to another region daily.", "scope": "ops", "keys": ["BUG-9"]})
+    assert copy == (f"already known, kept as {rid}", False) and mem.count() == 4 and mem.get(rid)["keys"] == ["bug-7", "bug-9"]
+    text, err = mt.call("memory_remember", {"text": "Backups are copied to another region daily.", "scope": "ops", "supersedes": rid})
     assert not err and mem.get(rid)["status"] == "superseded" and mem.get(rid)["superseded_by"] == text.split()[-1]
     text, err = mt.call("memory_remember", {"text": "word " * 60})
     assert err and "limit is 200" in text
@@ -132,8 +185,10 @@ def test_recent_overview_duplicate_status(mem):
     over = mt.call("memory_overview", {})[0]
     assert "3 records in 2 scopes" in over and "ops 2, hr 1" in over and "decisions 2, bugs 1" in over
     assert "scope ops: 2 records" in mt.call("memory_overview", {"scope": "ops"})[0]
-    assert "1 near duplicate" in mt.call("memory_check_duplicate", {"text": "Vacation requests go to HR two weeks ahead"})[0]
-    assert "No near duplicate" in mt.call("memory_check_duplicate", {"text": "Passwords rotate every ninety days"})[0]
+    said = mt.call("memory_check_duplicate", {"text": "Vacation requests go to HR two weeks ahead."})[0]
+    assert "1 near duplicate" in said and "id=d3 (the same text)" in said
+    close = mt.call("memory_check_duplicate", {"text": "Vacation requests go to HR three weeks ahead"})[0]
+    assert "No near duplicate" in close and ids(close)[0] == "d3"  # the record being corrected stays in sight
     assert mt.call("memory_set_status", {"id": "d2", "status": "archived"}) == ("d2: status is now archived", False)
     assert ids(mt.call("memory_recent", {"scope": "ops"})[0]) == ["d1"]
     assert mt.call("memory_set_status", {"id": "ghost", "status": "active"})[1]
@@ -196,7 +251,7 @@ def test_saving_a_hidden_record_again(mem):
 
 
 def test_a_duplicate_of_another_scope_is_not_a_duplicate(mem):
-    mt = tools(mem, duplicate_at=0.97)
+    mt = tools(mem)
     assert not mt.call("memory_remember", {"text": "Vacation requests go to HR two weeks ahead", "scope": "ops"})[1] and mem.count() == 4
 
 
@@ -221,3 +276,27 @@ def test_fact_dates_and_ended_periods(tmp_path):
         assert both.call("fact_query", {"entity": "a", "as_of": "now"})[1]
         assert both.call("fact_add", {**a, "since": "2026-01-01"})[1]
         assert facts.add("x", "p", "y", valid_from="2026-01", valid_to="2026-01-15")
+
+
+def test_a_cut_timeline_says_so(tmp_path):
+    with Facts(str(tmp_path / "f.db")) as facts:
+        with facts.transaction():
+            for i in range(105):
+                facts.add(f"s{i}", "p", "o", valid_from="2026-01-01")
+        ft = FactTools(facts)
+        assert "the first 100 of 105" in ft.call("fact_timeline", {})[0]
+        assert "105" not in ft.call("fact_timeline", {"entity": "s1"})[0]
+
+
+
+@pytest.mark.parametrize("status", ["active", "archived"])
+def test_a_known_text_that_supersedes_keeps_its_fields(mem, status):
+    mt = tools(mem)
+    first = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops", "kind": "decisions",
+                                        "author": "ann", "keys": ["REL-1"]})[0].split()[-1]
+    if status == "archived": mem.set_status(first, "archived")
+    text, err = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops", "supersedes": "d2",
+                                            "keys": ["REL-2"]})
+    rec = mem.get(first)
+    assert not err and (rec["kind"], rec["author"], rec["keys"], rec["status"]) == ("decisions", "ann", ["rel-1", "rel-2"], "active")
+    assert mem.get("d2")["superseded_by"] == first

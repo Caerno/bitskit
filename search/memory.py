@@ -13,6 +13,7 @@ file does not see the first one's writes in its ranking."""
 import hashlib, json, os, re, sqlite3, threading, time, unicodedata, uuid, warnings
 from collections import OrderedDict
 import numpy as np
+from .bm25 import WORD, tokens
 from .encoder import Encoder
 from .index import Index, CACHE
 from .._sink import LOG_VERSION, emit
@@ -65,6 +66,14 @@ def _now():
 
 def _fname(f):
     return f"{getattr(f, '__module__', '')}.{getattr(f, '__qualname__', repr(f))}"
+
+
+_SAME = str.maketrans({"ё": "е", "«": '"', "»": '"', "“": '"', "”": '"', "„": '"', "’": "'", "—": "-", "–": "-"})
+
+
+def _plain(text):
+    """what two copies of one text share: case, spaces, ё, the style of quotes and dashes and the final full stop aside"""
+    return " ".join(text.lower().translate(_SAME).split()).rstrip(" .…")
 
 
 class Memory:
@@ -338,23 +347,29 @@ class Memory:
             return out
 
     def similar(self, text, where=None, status=SEARCHED, top=5):
-        """records closest in meaning to `text`, for "is this already known?": [{"id", "similarity", "text"}], best first.
-        similarity is the cosine that every chunk of `text` reaches in the record (the weakest chunk counts), so a text that
-        adds something to a record does not score as its copy. What counts as a duplicate depends on the model."""
-        e = self.ix.encode([{"id": "", "text": text or ""}])  # outside the lock, like add
-        if not e["records"]: return []
+        """records closest to `text`, for "is this already known?": [{"id", "copy", "overlap", "similarity", "text"}], copies
+        first, then by similarity. copy: the whole record is this text (case, spaces, ё, the style of quotes and dashes and the
+        final full stop aside). overlap: the words in common, as a share of the longer side. similarity: the cosine every chunk
+        of `text` reaches in the record. Only copy says that nothing differs: the other two stay high when one number or one
+        decisive word changes."""
+        words = set(WORD.findall((text or "").lower()))
+        if not words: return []
+        e = self.ix.encode([{"id": "", "text": text}])  # outside the lock, like add
         with self.lock:
             ix = self.ix
-            if not ix.ids: return []
             allowed = set(self._filter(where, status))
+            idx = np.array([i for i, x in enumerate(ix.ids) if x in allowed], dtype=np.int64)
+            if not len(idx): return []
             starts = np.searchsorted(ix.own, np.arange(len(ix.ids)))  # chunks of a record are contiguous, in record order
             sim = np.maximum.reduceat(ix.C @ e["C"].T, starts, axis=0).min(axis=1)
-            out = []
-            for i in np.argsort(-sim):
-                if len(out) == top: break
-                if ix.ids[i] in allowed:
-                    out.append({"id": ix.ids[i], "similarity": round(float(sim[i]), 4), "text": ix.text[i]})
-            return out
+            by_words = ix.bm.scores(list(dict.fromkeys(tokens(text))))
+            near = {int(i) for score in (sim, by_words) for i in idx[np.argsort(-score[idx])[:50]]}
+            out, plain = [], _plain(text)
+            for i in near:
+                have = set(WORD.findall(ix.text[i].lower()))
+                out.append({"id": ix.ids[i], "copy": _plain(ix.text[i]) == plain, "similarity": round(float(sim[i]), 4),
+                            "overlap": round(len(words & have) / max(len(words), len(have), 1), 4), "text": ix.text[i]})
+            return sorted(out, key=lambda r: (not r["copy"], -r["similarity"], -r["overlap"], r["id"]))[:top]
 
     def _filter(self, where, status):
         """ids allowed by where= (record fields and top-level meta keys, equality; a meta key the record lacks never

@@ -47,10 +47,10 @@ def test_drain(tmp_path, mem, registry):
     put(q, "3.json", "{broken")
     put(q, "4.json", {"wing": "ops", "room": "bugs", "content": "The deploy job fails when the cache is cold."})
     put(q, ".tmp-5.json", "half written")
-    assert mcp_server.drain(str(q), mem, check, duplicate_at=0.97) == {"stored": 2, "known": 0, "rejected": 2}
+    assert mcp_server.drain(str(q), mem, check, duplicate_at=0.9) == {"stored": 2, "known": 0, "rejected": 2}
     rec = mem.get("q-1")
     assert (rec["scope"], rec["kind"], rec["author"], rec["happened_at"]) == ("ops", "bugs", "bot", mcp_server.utc("2026-12-01T10:00:00"))
-    assert mem.get("q-4")["meta"]["dup_of"] == "q-1"  # marked, not dropped
+    assert mem.get("q-4")["meta"] == {"dup_of": "q-1", "dup_overlap": 1.0}  # marked, not dropped
     assert mcp_server.pending(str(q)) == [] and (q / ".tmp-5.json").exists()
     assert "no scope 'nope'" in (q / "rejected" / "2.json.why").read_text(encoding="utf-8")
     assert json.loads((q / "rejected" / "2.json").read_text(encoding="utf-8"))["args"]["content"].startswith("A record")
@@ -220,3 +220,45 @@ def test_process_files_without_the_right_stop_the_start(tmp_path):
     args = ["--db", str(tmp_path / "x.db"), "--process", examples_dir(), "--rights", "read,write"]
     with pytest.raises(SystemExit):
         mcp_server.setup(mcp_server.parser().parse_args(args))
+
+
+@pytest.mark.parametrize("stamp, same_as", [(1_780_000_000_000, 1_780_000_000), ("2026-05-28T23:26:40+03:00", 1_779_999_999 + 1),
+                                           ("2026-05-28T20:26:40Z", 1_780_000_000), ("2026-05-28 20:26:40.5+0000", 1_780_000_000)])
+def test_other_clocks(stamp, same_as):
+    assert mcp_server.utc(stamp) == mcp_server.utc(same_as) == "2026-05-28T20:26:40Z"
+
+
+def test_a_time_out_of_range_rejects_only_its_file(tmp_path, mem):
+    q = tmp_path / "queue"; q.mkdir()
+    (q / "1.json").write_text('{"args": {"content": "A record with a time nobody can read"}, "queued_at": 1e30}', encoding="utf-8")
+    put(q, "2.json", {"content": "The record behind it is still taken in"})
+    assert mcp_server.drain(str(q), mem) == {"stored": 1, "known": 0, "rejected": 1}
+    assert "is not a time" in (q / "rejected" / "1.json.why").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("shape", [{"scopes": {"ops": ["bugs"]}}, {"scopes": {"ops": "Operations"}}, {"kinds": "bugs", "scopes": {"ops": {}}}])
+def test_a_registry_of_another_shape_keeps_the_queue(tmp_path, mem, shape):
+    reg = tmp_path / "reg.json"; reg.write_text(json.dumps(shape), encoding="utf-8")
+    q = tmp_path / "queue"; q.mkdir()
+    put(q, "1.json", {"wing": "ops", "room": "bugs", "content": "A good record that must not be thrown out"})
+    with pytest.raises(mcp_server.RegistryError):
+        mcp_server.drain(str(q), mem, mcp_server.registry_check(str(reg)))
+    assert mcp_server.pending(str(q)) == ["1.json"]
+
+
+@pytest.mark.parametrize("stamp, want", [("yesterday", None), ("2026-05-28", "2026-05-28"), (1_780_000_000_000_000, "2026-05-28T20:26:40Z"),
+                                         ("2026-05-28T23:26:40+03", "2026-05-28T20:26:40Z")])
+def test_odd_times(stamp, want):
+    assert mcp_server.utc(stamp) == want
+
+
+def test_a_folder_among_the_files_does_not_stop_the_queue(tmp_path, mem):
+    q = tmp_path / "queue"; q.mkdir(); (q / "0.json").mkdir()
+    put(q, "1.json", {"content": "The record behind the folder is still taken in"})
+    assert mcp_server.drain(str(q), mem) == {"stored": 1, "known": 0, "rejected": 0}
+
+
+def test_a_registry_of_another_shape_is_found_at_the_start(tmp_path):
+    reg = tmp_path / "reg.json"; reg.write_text('{"scopes": {"ops": "Operations"}}', encoding="utf-8")
+    with pytest.raises(mcp_server.RegistryError):
+        mcp_server.registry_check(str(reg))({})

@@ -9,7 +9,7 @@ deleted: invalidate() closes it, and query(as_of=) still sees it in the past.
     facts.query("billing", as_of="2025-06-01")   # only what held then
 
 Names match without case, a space and "_" are the same, apostrophes are ignored. Dates are ISO (2026, 2026-03 or 2026-03-01,
-a time may follow) and are compared as strings; both ends of a window count, so on the day of a change as_of sees both facts.
+a time may follow) and are compared as strings, so give full ones; both ends of a window count, so on the day of a change as_of sees both facts.
 "current" means that no end is recorded.
 Next to `bitskitten.search.Memory`, in a file of its own. Standard library only. All SQL is in SQLiteFacts: Facts(store=) takes
 another object with the same methods."""

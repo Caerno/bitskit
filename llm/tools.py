@@ -45,6 +45,7 @@ SPECS = {
 
 
 RECENT, OVERVIEW, DUPLICATE = "memory_recent", "memory_overview", "memory_check_duplicate"
+NEAR = 0.9  # this share of words in common is worth a look before writing
 SET_STATUS, FORGET = "memory_set_status", "memory_forget"
 RIGHTS = {"read": (SEARCH, GET, RECENT, OVERVIEW, DUPLICATE), "write": (REMEMBER, SET_STATUS), "delete": (FORGET,)}
 
@@ -81,7 +82,7 @@ STORE_SPECS = {
              "schema": _obj({"scope": _SCOPE, "kind": _KIND, "author": _TEXT, "limit": _LIMIT(50)})},
     OVERVIEW: {"description": "What the memory holds: record counts by scope and by kind; with scope, the kinds inside it.",
                "schema": _obj({"scope": _SCOPE})},
-    DUPLICATE: {"description": "Is this already known? The closest records to a text, with their similarity.",
+    DUPLICATE: {"description": "Is this already known? The closest records to a text, near duplicates marked.",
                 "schema": _obj({"text": _TEXT}, "text")},
     SET_STATUS: {"description": "Set a record's status. archived = out of the search, still readable by id; active = back.",
                  "schema": _obj({"id": _TEXT, "status": {"type": "string", "enum": ["active", "check", "superseded", "archived"]}},
@@ -99,7 +100,7 @@ def text_id(text):
 
 class MemoryTools:
     def __init__(self, index, writable=False, on_remember=None, session=None, budget_chars=6000, descriptions=None, new_id=text_id,
-                 dedupe=True, one_search_per_turn=True, rights=None, max_chars=4000, duplicate_at=None):
+                 dedupe=True, one_search_per_turn=True, rights=None, max_chars=4000):
         """index: bitskitten.search.Index. writable: expose memory_remember (the record is searchable at once).
         on_remember(record) -> None to accept (may edit the record: filter, meta, persist) or a str = reason to refuse.
         session: passed to the usage log. budget_chars: text per search result page (characters: the LLM's tokenizer is not ours).
@@ -108,14 +109,14 @@ class MemoryTools:
         one_search_per_turn: a second search in the same model turn (parallel calls) is not run — the model reads the first
         results and searches again next turn if needed. Active only under a loop that marks turns (new_turn).
         rights: for a store (search.Memory), any of "read", "write", "delete": the full set of tools (see RIGHTS); then writable
-        is not used. max_chars: a longer memory_remember text is refused with rights, cut without. duplicate_at: with rights,
-        memory_remember refuses a text this similar to a record (Memory.similar), unless it says which record it supersedes."""
+        is not used. max_chars: a longer memory_remember text is refused with rights, cut without. With rights, a text that a
+        record of the scope already is (Memory.similar: copy) is answered as known, like an exact duplicate."""
         self.rights = None if rights is None else {rights} if isinstance(rights, str) else set(rights)
         if self.rights is not None:
             if not self.rights <= set(RIGHTS): raise ValueError(f"rights: any of {', '.join(RIGHTS)}")
             writable = "write" in self.rights
             if not hasattr(index, "records"): raise ValueError("rights= needs a store (search.Memory), not a bare index")
-        self.max_chars, self.duplicate_at = max_chars, duplicate_at
+        self.max_chars = max_chars
         self.ix, self.writable, self.on_remember, self.session = index, writable, on_remember, session
         self.budget, self.new_id, self.dedupe, self.one_search = budget_chars, new_id, dedupe, one_search_per_turn
         self._turn_searches = None  # None until a loop calls new_turn()
@@ -280,19 +281,18 @@ class MemoryTools:
         old = self.ix.get(rec["id"])
         if old is not None:  # kept as it is: a known record is not overwritten (status, kind, keys)
             hidden = self.rights is not None and old.get("status") in ("superseded", "archived")
-            if hidden and rec.get("supersedes"):
-                rec["status"] = "active"  # back to an earlier text: it returns and replaces the named record
-            elif hidden:
+            if self.rights is None or rec.get("supersedes") in (None, rec["id"]):
+                if not hidden: return f"already known, kept as {rec['id']}", False
                 by = f" by {old['superseded_by']}" if old.get("superseded_by") else ""
                 return (f"not saved: {rec['id']} has this text but is {old['status']}{by}, so search does not show it; "
                         f"memory_set_status(id=\"{rec['id']}\", status=\"active\") brings it back"), True
-            else:
-                return f"already known, kept as {rec['id']}", False
-        if self.rights is not None and self.duplicate_at and not rec.get("supersedes"):
+            # the text is here already and now takes the place of the named record, keeping its own fields plus what is given
+            rec = {**old, **{k: given[k] for k in ("kind", "author") if k in given}, "supersedes": rec["supersedes"],
+                   "status": "active", "keys": [*old["keys"], *rec["keys"]]}
+        elif self.rights is not None and not rec.get("supersedes"):
             near = self.ix.similar(text, where={"scope": rec["scope"]}, top=1)
-            if near and near[0]["similarity"] >= self.duplicate_at:
-                return (f"not saved: nearly the same as {near[0]['id']} (similarity {near[0]['similarity']:.2f}). Read it with "
-                        f"memory_get; if yours corrects it, save again with supersedes=\"{near[0]['id']}\"."), True
+            if near and near[0]["copy"]:
+                rec["text"] = near[0]["text"]  # the store's rule for a text it has: keeps that record, adds the keys
         got = self.ix.add([rec])  # a store may answer with the id of a record that already has this text
         rid = got[0] if isinstance(got, list) and got else rec["id"]
         self.stats["remembered"] += rid == rec["id"]
@@ -304,7 +304,9 @@ class MemoryTools:
         """"scope/kind, status, date" of a stored record"""
         when = (rec.get("happened_at") or rec.get("recorded_at") or "")[:10]
         status = rec.get("status")
-        return f"{rec.get('scope') or '-'}/{rec.get('kind')}" + (f", {status}" if status != "active" else "") + f", {when}"
+        copy_of = (rec.get("meta") or {}).get("dup_of")  # marked by whoever wrote it, e.g. the queue of the MCP server
+        return (f"{rec.get('scope') or '-'}/{rec.get('kind')}" + (f", {status}" if status != "active" else "") + f", {when}"
+                + (f", much like {copy_of}" if copy_of else ""))
 
     def _recent(self, a):
         where = {k: str(a[k]) for k in ("scope", "kind", "author") if a.get(k)}
@@ -330,11 +332,15 @@ class MemoryTools:
     def _duplicate(self, a):
         text = str(a.get("text") or "").strip()
         if not text: return "error: empty text", True
-        near, bar = self.ix.similar(text, top=5), self.duplicate_at or 0.95
+        near = self.ix.similar(text, top=5)
         if not near: return "No records.", False
-        dup = sum(x["similarity"] >= bar for x in near)
-        head = f"{dup} near duplicate(s), similarity >= {bar}." if dup else f"No near duplicate (>= {bar}); the closest records below."
-        body = "\n\n".join(f"id={x['id']} similarity {x['similarity']:.2f}\n{x['text'][:400]}" for x in near[:max(dup, 3)])
+        marks = ["the same text" if x["copy"] else "nearly the same words" if x["overlap"] >= NEAR else "" for x in near]
+        found = sum(map(bool, marks))
+        head = (f"{found} near duplicate(s): read before writing, the words may differ where it matters." if found
+                else "No near duplicate; the closest records below.")
+        order = sorted(range(len(near)), key=lambda i: not marks[i])[:max(found, 3)]
+        body = "\n\n".join(f"id={near[i]['id']}{f' ({marks[i]})' if marks[i] else ''} words in common {near[i]['overlap']:.0%}, "
+                           f"similarity {near[i]['similarity']:.2f}\n{near[i]['text'][:400]}" for i in order)
         return self._frame(head, body), False
 
     def _set_status(self, a):
@@ -410,7 +416,9 @@ class FactTools:
         return self._show(f"{a['entity']}" + (f" as of {a['as_of']}" if a.get("as_of") else ""), got)
 
     def _timeline(self, a):
-        return self._show(a.get("entity") or "all", self.facts.timeline(a.get("entity")))
+        got, head = self.facts.timeline(a.get("entity")), a.get("entity") or "all"
+        if not a.get("entity") and len(self.facts) > len(got): head = f"the first {len(got)} of {len(self.facts)} by start date"
+        return self._show(head, got)
 
     def _stats(self, a):
         s = self.facts.stats(); top = list(s["predicates"].items())
