@@ -42,6 +42,33 @@ jobs:
       - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py tests/test_metrics_review.py tests/test_package_review.py tests/test_facts.py tests/test_store_tools.py tests/test_mcp_server.py
       - run: pip install PyYAML && pytest -q tests/test_nollm_*.py   # the bot without PyStemmer
 
+  postgres:
+    # Memory and Facts on examples/postgres_store.py against a real server: the answers of SQLite, then the same tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BITSKITTEN_PG_DSN: postgresql://postgres:throwaway@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install '.[mcp,test]' 'psycopg[binary]>=3.1'
+      - run: |
+          m=$(python -c 'from bitskitten.search import fetch_model; print(fetch_model())')
+          echo "BITSKITTEN_MODEL=$m" >> "$GITHUB_ENV"
+      - run: pytest -q -rs tests/test_postgres_store.py
+      - run: pytest -q -rs tests/test_memory_store.py tests/test_memory_review.py tests/test_facts.py tests/test_store_tools.py tests/test_mcp_server.py
+        env:
+          BITSKITTEN_STORE: postgres
+
   one-extra:
     # each extra alone brings what its parts import
     runs-on: ubuntu-24.04

@@ -6,6 +6,8 @@
   `invalidate`, `timeline`, `stats`. All SQL is in `SQLiteFacts`; `Facts(store=)` takes another.
 - `search.Memory`: `records(where=, limit=)` (newest first, no query), `count(by=, where=)`, `similar(text)` (the
   closest records, and which of them are copies of the text). The schema and the ranking are unchanged.
+- `search.Memory(store=)`: all of its SQL moved to `search.sqlite_store.SQLiteStore` (same schema, same answers);
+  `examples/postgres_store.py` shows Memory and Facts on PostgreSQL.
 - `llm.MemoryTools(rights=)` over a store: scope/kind filters and `limit`, recent records, overview, duplicate check,
   supersedes, statuses, deletion; `max_chars=`. Without `rights=` nothing changes. `llm.FactTools`.
 - `mcp_server`: memory, facts and BPMN processes as an MCP server on stdio, with rights, a registry of scopes and kinds

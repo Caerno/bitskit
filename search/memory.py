@@ -1,4 +1,4 @@
-"""A knowledge store on SQLite over the ranking of `Index`: records with kind, scope, status, keys, source and times; exact keys
+"""A knowledge store (SQLite, or your own storage: store=) over the ranking of `Index`: records with kind, scope, status, keys, source and times; exact keys
 first, then the hybrid search; filters before ranking; vectors kept with the model, so reopening does not re-encode.
 The record model and its life cycle: README, section "Memory store".
 
@@ -10,12 +10,13 @@ The record model and its life cycle: README, section "Memory store".
 
 Same search interface as Index: `MemoryTools(mem)` works as is. One process writes a file: a second `Memory` on the same
 file does not see the first one's writes in its ranking."""
-import hashlib, json, os, re, sqlite3, threading, time, unicodedata, uuid, warnings
+import hashlib, json, os, re, threading, time, unicodedata, uuid, warnings
 from collections import OrderedDict
 import numpy as np
 from .bm25 import WORD, tokens
 from .encoder import Encoder
 from .index import Index, CACHE
+from .sqlite_store import SQLiteStore
 from .._sink import LOG_VERSION, emit
 
 SCHEMA = 1
@@ -23,21 +24,6 @@ CHUNKER = 1  # bump when chunk() changes what it cuts: stored vectors of chunks 
 STATUSES = ("active", "check", "superseded", "archived")
 SEARCHED = ("active", "check")
 COLUMNS = ("kind", "scope", "status", "source", "author", "supersedes", "superseded_by", "happened_at")
-TABLES = {"meta", "records", "keys", "vectors", "log", "log_ids", "sqlite_sequence"}
-DDL = """
-CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL, kind TEXT, scope TEXT,
-    status TEXT NOT NULL, supersedes TEXT, superseded_by TEXT, source TEXT, author TEXT, happened_at TEXT, recorded_at TEXT,
-    hash TEXT, meta TEXT);
-CREATE INDEX IF NOT EXISTS records_hash ON records(hash);
-CREATE TABLE IF NOT EXISTS keys(key TEXT NOT NULL, record_id TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS keys_key ON keys(key);
-CREATE INDEX IF NOT EXISTS keys_record ON keys(record_id);
-CREATE TABLE IF NOT EXISTS vectors(record_id TEXT PRIMARY KEY, dim INTEGER, d BLOB, c BLOB, chunks TEXT, title TEXT, ntok INTEGER);
-CREATE TABLE IF NOT EXISTS log(n INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT);
-CREATE TABLE IF NOT EXISTS log_ids(n INTEGER NOT NULL, record_id TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS log_ids_record ON log_ids(record_id);
-"""
 
 
 def norm_key(k):
@@ -77,14 +63,17 @@ def _plain(text):
 
 
 class Memory:
-    def __init__(self, path, model_dir=None, encoder=None, model_id=None, log=None, keep_log=True, rebuild=False, **index_kw):
-        """path: the SQLite file (created if missing). model_dir or encoder (+ model_id: what the vectors are tied to; with
+    def __init__(self, path=None, model_dir=None, encoder=None, model_id=None, log=None, keep_log=True, rebuild=False, store=None,
+                 **index_kw):
+        """path: the SQLite file (created if missing); or store=, an object with the methods of sqlite_store.SQLiteStore, in its
+        place. model_dir or encoder (+ model_id: what the vectors are tied to; with
         model_dir it is the sha256 of the ONNX file). log: a JSONL path or a callable, as in Index; keep_log: also keep the
         log lines inside the store (forget() deletes the lines that showed a forgotten record). rebuild=True re-encodes all
         records when the file was built with another model, dimension, dense_text or chunker. index_kw: ranking parameters
         of Index."""
         if encoder is None and model_dir is None:
             raise ValueError("give model_dir (bitskitten.search.fetch_model() downloads the default one) or encoder")
+        if (path is None) == (store is None): raise ValueError("give a path (SQLite) or store=, one of the two")
         enc = encoder or Encoder(model_dir, threads=index_kw.pop("threads", 2))
         self.model_id = model_id or (f"sha256:{_file_sha(os.path.join(model_dir, enc.file))}" if model_dir else getattr(enc, "model_id", None))
         if not self.model_id: raise ValueError("a ready encoder needs model_id= (what its vectors are tied to)")
@@ -93,64 +82,38 @@ class Memory:
         self.lock = threading.RLock()    # every use of the connection and the in-memory index
         self.wlock = threading.Lock()    # one writer at a time; searches go on while a writer encodes
         self.cache = OrderedDict()
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.store = SQLiteStore(path) if store is None else store
         try:
-            self._open(path, rebuild)
+            self._open(rebuild)
         except BaseException:
-            self.db.close(); raise
+            self.store.close(); raise
+
+    @property
+    def db(self):
+        """the connection of the store"""
+        return self.store.db
 
     # storage ------------------------------------------------------------------------------------------------------------------
-    def _open(self, path, rebuild):
-        tables = {n for (n,) in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        if tables and not ({"meta", "records"} <= tables and tables <= TABLES):
-            raise ValueError(f"{path} is not a bitskitten Memory file (tables: {', '.join(sorted(tables))})")
-        m = dict(self.db.execute("SELECT key, value FROM meta")) if tables else {}
-        if m.get("schema") not in (None, str(SCHEMA)):
-            raise ValueError(f"{path}: store schema v{m['schema']}, this bitskitten reads v{SCHEMA}")
-        self.db.execute("PRAGMA secure_delete = ON")  # deleted content is overwritten in the file, not left in free pages
-        self.db.executescript(DDL)
+    def _open(self, rebuild):
+        m = self.store.open(SCHEMA)
         self.profile = {"model": self.model_id, "dim": str(self.ix.enc([" "], "")[0].shape[0]),
                         "dense_text": _fname(self.ix.dense_text), "chunker": f"{CHUNKER}:{self.ix.enc.maxlen}"}
-        n = self.db.execute("SELECT count(*) FROM records").fetchone()[0]
+        n = self.store.count()
         diff = [f"{k} {m[k]} -> {v}" for k, v in self.profile.items() if m.get(k) not in (None, v)]
         if diff and n:
             if not rebuild:
-                raise ValueError(f"{path} was built with another {'; '.join(diff)}: open it with the same settings, "
+                raise ValueError(f"{self.store.name} was built with another {'; '.join(diff)}: open it with the same settings, "
                                  f"or pass rebuild=True to re-encode its {n} records")
             self._reencode()
         else:
-            with self._tx(): self._write_meta()
+            with self.store.transaction(): self._write_meta()
         self._load()
 
     def _write_meta(self):
-        for k, v in [("schema", str(SCHEMA))] + list(self.profile.items()):
-            self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (k, v))
-
-    def _tx(self):
-        db = self.db
-
-        class Tx:
-            def __enter__(s): db.execute("BEGIN IMMEDIATE")
-
-            def __exit__(s, et, ev, tb):
-                if et is None:
-                    try:
-                        db.execute("COMMIT"); return False
-                    except BaseException:
-                        if db.in_transaction: db.execute("ROLLBACK")
-                        raise
-                if db.in_transaction: db.execute("ROLLBACK")
-                return False
-        return Tx()
-
-    def _rows(self, sql, args=()):
-        with self.lock:
-            cur = self.db.execute(sql, args); names = [d[0] for d in cur.description]
-            return [dict(zip(names, r)) for r in cur.fetchall()]
+        self.store.write_meta(dict([("schema", str(SCHEMA))] + list(self.profile.items())))
 
     def _load(self):
-        rows = self._rows("SELECT r.id, r.text, r.meta, v.dim, v.d, v.c, v.chunks, v.title, v.ntok FROM records r "
-                          "JOIN vectors v ON v.record_id = r.id ORDER BY r.seq")
+        rows = self.store.load()
         if not rows: return
         dim = rows[0]["dim"]; chunks, own, C = [], [], []
         for i, r in enumerate(rows):
@@ -173,12 +136,10 @@ class Memory:
 
     def _reencode(self):
         """new vectors and the new profile in one transaction: a crash leaves the old pair, never a mix"""
-        rows = self._rows("SELECT id, text, meta FROM records ORDER BY seq")
+        rows = self.store.load(vectors=False)
         e = self.ix.encode([{"id": r["id"], "text": r["text"], "meta": json.loads(r["meta"] or "{}")} for r in rows])
-        with self.lock, self._tx():
-            self.db.execute("DELETE FROM vectors")
-            for rid, v in self._vectors(e).items():
-                self.db.execute("INSERT INTO vectors VALUES (?, ?, ?, ?, ?, ?, ?)", (rid,) + v)
+        with self.lock, self.store.transaction():
+            self.store.reset_vectors(self._vectors(e))
             self._write_meta()
 
     # writing ------------------------------------------------------------------------------------------------------------------
@@ -214,10 +175,9 @@ class Memory:
         last = {r["id"]: i for i, r in enumerate(rows_in)}
         batch = [rows_in[i] for i in sorted(last.values())]
         ids = {r["id"] for r in batch}
-        q = lambda xs: ",".join("?" * len(xs))
-        stored = {r["id"]: r for r in self._rows(f"SELECT id, status, superseded_by FROM records WHERE id IN ({q(ids)})", list(ids))}
+        stored = {r["id"]: r for r in self.store.heads(ids)}
         sups = {r["supersedes"] for r in batch if r["supersedes"]}
-        missing = sups - ids - {r["id"] for r in self._rows(f"SELECT id FROM records WHERE id IN ({q(sups)})", list(sups))} if sups else set()
+        missing = sups - ids - {r["id"] for r in self.store.heads(sups)} if sups else set()
         if missing: raise ValueError(f"supersedes {', '.join(sorted(missing))}: not in the store")
         for r in batch:
             old = stored.get(r["id"])
@@ -229,8 +189,7 @@ class Memory:
             if r["id"] not in stored and not r["supersedes"]:
                 dup = active.get(key)
                 if dup is None:
-                    cand = [x["id"] for x in self._rows("SELECT id FROM records WHERE hash = ? AND scope IS ? AND status = 'active'", key)
-                            if x["id"] not in ids and x["id"] not in sups]
+                    cand = [x for x in self.store.active(*key) if x not in ids and x not in sups]
                     dup = cand[0] if cand else None
                 if dup is not None:
                     resolved[r["id"]] = dup
@@ -254,22 +213,17 @@ class Memory:
             e = self.ix.encode([{"id": r["id"], "text": r["text"], "meta": r["meta"]} for r in new])  # slow; searches go on
             vec = self._vectors(e)
             with self.lock:
-                with self._tx():
-                    seq = self.db.execute("SELECT coalesce(max(seq), 0) FROM records").fetchone()[0]
+                with self.store.transaction():
+                    seq = self.store.max_seq()
                     for r in new:
                         seq += 1
-                        self.db.execute("DELETE FROM keys WHERE record_id = ?", (r["id"],))
-                        self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                        (r["id"], seq, r["text"], r["kind"], r["scope"], r["status"], r["supersedes"], r["superseded_by"],
-                                         r["source"], r["author"], r["happened_at"], _now(), r["hash"], json.dumps(r["meta"], ensure_ascii=False)))
-                        self.db.executemany("INSERT INTO keys VALUES (?, ?)", [(k, r["id"]) for k in r["keys"]])
-                        self.db.execute("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?, ?, ?, ?, ?)", (r["id"],) + vec[r["id"]])
+                        row = dict(r, seq=seq, recorded_at=_now(), meta=json.dumps(r["meta"], ensure_ascii=False))
+                        self.store.put(row, r["keys"], vec[r["id"]])
                     for rid, ks in merge.items():
-                        have = {k for (k,) in self.db.execute("SELECT key FROM keys WHERE record_id = ?", (rid,))}
-                        self.db.executemany("INSERT INTO keys VALUES (?, ?)", [(k, rid) for k in sorted(ks - have)])
+                        self.store.insert_keys(rid, sorted(ks - set(self.store.keys_of(rid))))
                     for r in new:  # after all rows exist, whatever their order in the batch
                         if r["supersedes"]:
-                            self.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?", (r["id"], r["supersedes"]))
+                            self.store.update(r["supersedes"], status="superseded", superseded_by=r["id"])
                 if new: self.ix.insert(e)
                 self.cache.clear()
         return out
@@ -281,7 +235,7 @@ class Memory:
             r = self.get(id)
             if r is None: raise KeyError(id)
             if status == "check" and r["kind"] != "state": raise ValueError("status 'check' is for kind 'state'")
-            with self._tx(): self.db.execute("UPDATE records SET status = ? WHERE id = ?", (status, str(id)))
+            with self.store.transaction(): self.store.update(str(id), status=status)
             self.cache.clear()
 
     def forget(self, ids=None, where=None):
@@ -293,16 +247,10 @@ class Memory:
         with self.wlock, self.lock:
             want = {i.decode() if isinstance(i, bytes) else str(i) for i in (ids or [])}
             if where: want |= set(self._filter(where, None))
-            q = lambda xs: ",".join("?" * len(xs))
-            ids = sorted(r["id"] for r in self._rows(f"SELECT id FROM records WHERE id IN ({q(want)})", list(want))) if want else []
+            ids = sorted(r["id"] for r in self.store.heads(want)) if want else []
             if not ids: return []
-            with self._tx():
-                for t, col in (("records", "id"), ("vectors", "record_id"), ("keys", "record_id")):
-                    self.db.execute(f"DELETE FROM {t} WHERE {col} IN ({q(ids)})", ids)
-                self.db.execute(f"UPDATE records SET supersedes = NULL WHERE supersedes IN ({q(ids)})", ids)
-                self.db.execute(f"UPDATE records SET superseded_by = NULL WHERE superseded_by IN ({q(ids)})", ids)
-                self.db.execute(f"DELETE FROM log WHERE n IN (SELECT n FROM log_ids WHERE record_id IN ({q(ids)}))", ids)
-                self.db.execute("DELETE FROM log_ids WHERE n NOT IN (SELECT n FROM log)")
+            with self.store.transaction():
+                self.store.delete(ids)
             self.ix.remove(ids); self.cache.clear()
             return ids
 
@@ -312,23 +260,22 @@ class Memory:
     def get(self, id):
         """the full record with its model fields, or None (superseded and archived ones too)"""
         with self.lock:
-            rows = self._rows("SELECT * FROM records WHERE id = ?", (str(id),))
-            if not rows: return None
-            r = rows[0]; r.pop("seq"); r["meta"] = json.loads(r["meta"] or "{}")
-            r["keys"] = [k for (k,) in self.db.execute("SELECT key FROM keys WHERE record_id = ? ORDER BY key", (r["id"],))]
+            r = self.store.get(str(id))
+            if r is None: return None
+            r.pop("seq"); r["meta"] = json.loads(r["meta"] or "{}")
+            r["keys"] = self.store.keys_of(r["id"])
             return r
 
     def __len__(self):
         with self.lock:
-            return self.db.execute("SELECT count(*) FROM records").fetchone()[0]
+            return self.store.count()
 
     def records(self, where=None, status=SEARCHED, limit=None):
         """records without a query, newest first (by happened_at, else recorded_at): "the last N of this scope".
         where= and status as in search. -> full records, as get()"""
         with self.lock:
             allowed = set(self._filter(where, status))
-            rows = self._rows("SELECT id FROM records ORDER BY coalesce(happened_at, recorded_at) DESC, seq DESC")
-            return [self.get(i) for i in [r["id"] for r in rows if r["id"] in allowed][:limit]]
+            return [self.get(i) for i in [i for i in self.store.newest() if i in allowed][:limit]]
 
     def count(self, by=None, where=None, status=SEARCHED):
         """how many records pass where= and status; by="scope" (a field or a meta key) -> {value: n},
@@ -337,8 +284,9 @@ class Memory:
             allowed = set(self._filter(where, status))
             if by is None: return len(allowed)
             names, out = (by,) if isinstance(by, str) else tuple(by), {}
-            for r in self._rows(f"SELECT id, meta, recorded_at, {', '.join(COLUMNS)} FROM records"):
+            for r in self.store.heads():
                 if r["id"] not in allowed: continue
+                r.pop("seq")
                 meta = json.loads(r["meta"] or "{}")
                 v = (r[k] if k in r else meta.get(k) for k in names)
                 v = tuple(json.dumps(x, ensure_ascii=False, sort_keys=True) if isinstance(x, (list, dict)) else x for x in v)
@@ -374,13 +322,11 @@ class Memory:
     def _filter(self, where, status):
         """ids allowed by where= (record fields and top-level meta keys, equality; a meta key the record lacks never
         matches, not even None) and status"""
-        where = dict(where or {}); sql, args = [], []
-        if status is not None:
-            st = (status,) if isinstance(status, str) else tuple(status)
-            sql.append(f"status IN ({','.join('?' * len(st))})"); args += st
-        for k in [k for k in where if k in COLUMNS or k == "id"]:
-            v = where.pop(k); sql.append(f"{k} IS ?"); args.append(str(v) if k == "id" and v is not None else v)
-        rows = self._rows("SELECT id, meta FROM records" + (" WHERE " + " AND ".join(sql) if sql else ""), args)
+        where = dict(where or {})
+        if status is not None: status = (status,) if isinstance(status, str) else tuple(status)
+        columns = {k: where.pop(k) for k in [k for k in where if k in COLUMNS or k == "id"]}
+        if columns.get("id") is not None: columns["id"] = str(columns["id"])
+        rows = self.store.scan(columns, status)
         if where:
             def ok(meta):
                 meta = json.loads(meta or "{}")
@@ -392,8 +338,7 @@ class Memory:
         """keys found in the query on word boundaries (letters, digits and _ are word characters), newest record first"""
         qn = norm_key(query)
         hits = {}
-        for x in self._rows("SELECT key, record_id FROM keys WHERE instr(?, key) > 0", (qn,)):
-            key, rid = x["key"], x["record_id"]
+        for key, rid in self.store.keys_in(qn):
             if rid not in allowed or rid in hits: continue
             start = qn.find(key)
             while start >= 0:
@@ -402,7 +347,7 @@ class Memory:
                     hits[rid] = key; break
                 start = qn.find(key, start + 1)
         if not hits: return []
-        seq = {r["id"]: r["seq"] for r in self._rows(f"SELECT id, seq FROM records WHERE id IN ({','.join('?' * len(hits))})", list(hits))}
+        seq = {r["id"]: r["seq"] for r in self.store.heads(hits)}
         return sorted(hits.items(), key=lambda kv: -seq[kv[0]])
 
     def _shown(self, rid):
@@ -454,8 +399,7 @@ class Memory:
         merged = [dict(by_id.get(rid) or self._shown(rid), key=k) for rid, k in keys]
         merged += [r for r in ranked if r["id"] not in dict(keys)]
         merged = merged[:self.ix.depth]
-        info = {r["id"]: r for r in self._rows(f"SELECT id, kind, status, recorded_at, superseded_by FROM records WHERE id IN "
-                                               f"({','.join('?' * len(merged))})", [r["id"] for r in merged])} if merged else {}
+        info = {r["id"]: r for r in self.store.heads([r["id"] for r in merged])} if merged else {}
         for r in merged:
             r.pop("pos", None); i = info[r["id"]]
             r.update(kind=i["kind"], status=i["status"], recorded_at=i["recorded_at"], superseded_by=i["superseded_by"])
@@ -470,20 +414,18 @@ class Memory:
         ids = {str(x[1]) for x in rec.get("results") or [] if isinstance(x, (list, tuple)) and len(x) > 1}
         ids |= {str(x) for x in rec.get("cited") or []}
         try:
-            with self.lock, self._tx():
-                line = json.dumps({"ts": _now(), "v": LOG_VERSION, **rec}, ensure_ascii=False, default=str)
-                n = self.db.execute("INSERT INTO log(line) VALUES (?)", (line,)).lastrowid
-                self.db.executemany("INSERT INTO log_ids VALUES (?, ?)", [(n, i) for i in ids])
+            with self.lock, self.store.transaction():
+                self.store.add_log(json.dumps({"ts": _now(), "v": LOG_VERSION, **rec}, ensure_ascii=False, default=str), ids)
         except Exception as e:
             warnings.warn(f"bitskitten Memory: log line not stored: {e}")
 
     def log_lines(self):
         with self.lock:
-            return [json.loads(x) for (x,) in self.db.execute("SELECT line FROM log ORDER BY n")]
+            return [json.loads(x) for x in self.store.log_lines()]
 
     def close(self):
         with self.lock:
-            self.db.close()
+            self.store.close()
 
     def __enter__(self): return self
 

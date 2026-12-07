@@ -62,6 +62,7 @@ def test_import_by_id_is_idempotent_and_a_batch_is_all_or_nothing(facts):
     assert len(facts) == 1 and facts.query("c") == []
 
 
+@pytest.mark.sqlite_only
 def test_a_file_of_something_else_is_refused(tmp_path):
     path = str(tmp_path / "other.db")
     db = sqlite3.connect(path); db.execute("CREATE TABLE records(id)"); db.commit(); db.close()

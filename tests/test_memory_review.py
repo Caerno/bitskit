@@ -80,6 +80,7 @@ def test_reads_from_threads(tmp_path):
     assert bad == []
 
 
+@pytest.mark.sqlite_only
 def test_failed_commit_leaves_the_store_usable(tmp_path):
     m = mem(tmp_path, keep_log=False); m.add(RECS[:2])
     other = sqlite3.connect(str(tmp_path / "m.db"), timeout=0); other.execute("BEGIN"); other.execute("SELECT count(*) FROM records").fetchone()
@@ -124,6 +125,7 @@ def test_two_stores_on_one_file_do_not_crash_search(tmp_path):
     assert all(x["id"] != "bug" for x in m1.search("BUG-245")["results"])
 
 
+@pytest.mark.sqlite_only
 def test_search_survives_a_locked_log(tmp_path):
     m = mem(tmp_path); m.add(RECS); m.db.execute("PRAGMA busy_timeout = 0")
     other = sqlite3.connect(str(tmp_path / "m.db"), timeout=0); other.execute("BEGIN IMMEDIATE")
@@ -142,6 +144,7 @@ def test_concurrent_same_text_gives_one_record(tmp_path):
     assert len(set(out)) == 1 and len(m) == 1
 
 
+@pytest.mark.sqlite_only
 def test_foreign_and_newer_files_are_refused(tmp_path):
     p = tmp_path / "other.db"; c = sqlite3.connect(str(p)); c.execute("CREATE TABLE users(id)"); c.commit(); c.close()
     with pytest.raises(ValueError, match="not a bitskitten"): mem(tmp_path, name="other.db")

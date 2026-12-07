@@ -273,6 +273,10 @@ mem.forget([old])                                              # gone for good
 - **`forget`** deletes the record, its chunks, vectors and keys, links to it, and the store's own log lines that showed it;
   SQLite `secure_delete` overwrites the freed bytes. It cannot reach a log you write elsewhere (`log=`), backups or copies
   of the file; `log_query_text=False` keeps query text out of every log.
+- **Another storage:** `Memory(store=)` takes an object with the methods of `search.sqlite_store.SQLiteStore`; ranking stays
+  in Python. [examples/postgres_store.py](examples/postgres_store.py) does it for PostgreSQL (memory and facts, needs
+  `psycopg`, not a dependency of bitskitten). There `forget` deletes rows only: PostgreSQL has no `secure_delete`, so the
+  bytes stay until the space is reused, and in the WAL and backups.
 
 ## Facts with a time window
 

@@ -146,6 +146,7 @@ def _bytes_of(tmp_path):
     return b"".join(open(os.path.join(tmp_path, f), "rb").read() for f in os.listdir(tmp_path) if f.startswith("m.db"))
 
 
+@pytest.mark.sqlite_only
 @pytest.mark.parametrize("secure", [True, False])
 def test_forget_erases_the_bytes(tmp_path, secure):
     marker = "Zyxwvut-4417 passport number of the test user"

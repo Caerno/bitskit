@@ -45,6 +45,7 @@ bitskitten = "."
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["sqlite_only: about the SQLite file itself, skipped when the tests run on PostgreSQL"]
 # our own deprecations are errors; what our dependencies deprecate among
 # themselves (old matplotlib on py3.9, say) is not ours to fix
 filterwarnings = [
