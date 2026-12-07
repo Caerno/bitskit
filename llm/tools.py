@@ -316,7 +316,7 @@ class MemoryTools:
         status = rec.get("status")
         copy_of = (rec.get("meta") or {}).get("dup_of")  # marked by whoever wrote it, e.g. the queue of the MCP server
         return (f"{rec.get('scope') or '-'}/{rec.get('kind')}" + (f", {status}" if status != "active" else "") + f", {when}"
-                + (f", much like {copy_of}" if copy_of else ""))
+                + (f', close to {copy_of} (compare: a number or "not" may differ)' if copy_of else ""))
 
     def _recent(self, a):
         where = {k: str(a[k]) for k in ("scope", "kind", "author") if a.get(k)}

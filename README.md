@@ -336,7 +336,8 @@ The tools above over stdio, plus `process_start` / `process_status` / `process_c
 (`{"args": {"wing", "room", "content", "added_by"}, "queued_at"}`; write under a dot name and rename); the server stores
 them whatever `--rights` says, and what it cannot take moves to `queue/rejected/` byte for byte, the reason next to it. `--registry` (`{"kinds": [...], "scopes": {name: {"aliases", "kinds"}}}`)
 makes a new record name a registered scope and kind. The queue stores what it is given and marks a record that is a copy,
-or shares `--duplicate-at` of its words with one of its scope (shown as "much like <id>"). `--abstain-below` depends on
+or shares `--duplicate-at` of its words with one of its scope (shown as
+`close to <id> (compare: a number or "not" may differ)`). `--abstain-below` depends on
 the model: check it on your own records. The server has no authentication: it is for stdio and a loopback proxy.
 
 ## Agent on a BPMN process

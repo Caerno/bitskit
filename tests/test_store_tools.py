@@ -97,10 +97,10 @@ def test_a_marked_record_is_a_record_like_any_other(mem):
               "meta": {"dup_of": "d1", "dup_overlap": 0.9}}])
     mt = tools(mem)
     found = mt.call("memory_search", {"query": "Deploys on Tuesday, says the wiki"})[0]
-    assert "id=m1" in found and "much like d1" in found
+    assert "id=m1" in found and 'close to d1 (compare: a number or "not" may differ)' in found
     got = mt.call("memory_get", {"id": "m1"})[0]
-    assert "says the wiki" in got and "much like d1" in got
-    assert "much like d1" in mt.call("memory_recent", {"scope": "ops"})[0]
+    assert "says the wiki" in got and 'close to d1 (compare: a number or "not" may differ)' in got
+    assert 'close to d1 (compare: a number or "not" may differ)' in mt.call("memory_recent", {"scope": "ops"})[0]
 
 
 def test_a_known_text_that_supersedes_replaces(mem):
