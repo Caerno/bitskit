@@ -173,3 +173,10 @@ def test_model_mismatch_and_rebuild(tmp_path):
         mem(tmp_path, model_id="other-model")
     enc = Fake(); m2 = mem(tmp_path, enc, model_id="other-model", rebuild=True)
     assert enc.texts >= 12 and len(m2) == 12 and m2.search("deploy")["results"]
+
+
+def test_the_run_is_on_the_store_asked_for(tmp_path):   # else a broken swap in conftest.py would pass on SQLite unseen
+    from bitskitten.facts import Facts
+    want = "Postgres" if os.environ.get("BITSKITTEN_STORE") == "postgres" else "SQLite"
+    with mem(tmp_path) as m, Facts(str(tmp_path / "f.db")) as f:
+        assert (type(m.store).__name__, type(f.store).__name__) == (want + "Store", want + "Facts")

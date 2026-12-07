@@ -6,7 +6,7 @@ import pytest
 DSN = os.environ.get("BITSKITTEN_PG_DSN")
 if not DSN or os.environ.get("BITSKITTEN_STORE"):  # with BITSKITTEN_STORE the "SQLite" side would be PostgreSQL too
     pytest.skip("needs BITSKITTEN_PG_DSN and no BITSKITTEN_STORE", allow_module_level=True)
-pytest.importorskip("psycopg")
+psycopg = pytest.importorskip("psycopg")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples"))
 
 from postgres_store import PostgresFacts, PostgresStore
@@ -85,3 +85,62 @@ def test_facts_answer_as_on_sqlite(tmp_path):
         assert run(pg) == run(lite)
     with Facts(str(tmp_path / "f.db")) as lite, Facts(store=PostgresFacts(DSN, schema)) as pg:
         assert pg.timeline() == lite.timeline() and pg.stats() == lite.stats()
+
+
+def name(prefix):
+    return prefix + uuid.uuid4().hex[:20]
+
+
+def test_a_statement_that_fails_in_a_nested_transaction_leaves_the_outer_writes():
+    with Facts(store=PostgresFacts(DSN, name("n_"))) as f:
+        with f.transaction():
+            f.add("a", "p", "b")
+            with pytest.raises(psycopg.errors.DivisionByZero), f.transaction():
+                f.store.db.execute("SELECT 1/0")
+        assert f.current("a", "p", "b")
+
+
+def test_odd_values_are_kept_or_refused_as_on_sqlite(tmp_path):
+    def records(m):
+        m.add([{"id": "f", "text": "floats", "scope": 0.1 + 0.2, "happened_at": 1765100000.123456, "kind": float("nan"), "author": 1e16}])
+        with pytest.raises(Exception) as e:
+            m.add([{"id": "ok", "text": "fine"}, {"id": "bad", "text": "x y", "kind": ["a"]}])
+        return e.type, clean(m.get("f")), len(m)
+
+    def facts(f):
+        f.add("a", "p", "b", confidence=True)
+        f.add("c", "p", "d", confidence=float("nan"))
+        with pytest.raises(Exception) as e:
+            f.add("e", "p", "f", source=["r1"])
+        return e.type, f.query("a"), f.query("c"), f.timeline(limit=-1), len(f)
+
+    with Memory(str(tmp_path / "m.db"), encoder=Fake()) as lite, Memory(store=PostgresStore(DSN, name("o_")), encoder=Fake()) as pg:
+        assert records(pg) == records(lite)
+    with Facts(str(tmp_path / "f.db")) as lite, Facts(store=PostgresFacts(DSN, name("o_"))) as pg:
+        assert facts(pg) == facts(lite)
+
+
+def test_a_foreign_or_newer_schema_is_refused_and_left_alone():
+    foreign, newer = name("x_"), name("y_")
+    with psycopg.connect(DSN, autocommit=True) as db:
+        db.execute(f"CREATE SCHEMA {foreign}")
+        db.execute(f"CREATE TABLE {foreign}.log(line text)")
+        with pytest.raises(ValueError, match="other tables"):
+            Memory(store=PostgresStore(DSN, foreign), encoder=Fake())
+        Memory(store=PostgresStore(DSN, newer), encoder=Fake()).close()
+        db.execute(f"UPDATE {newer}.meta SET value = '99' WHERE key = 'schema'")
+        db.execute(f"DROP TABLE {newer}.log_ids")
+        with pytest.raises(ValueError, match="schema v99"):
+            Memory(store=PostgresStore(DSN, newer), encoder=Fake())
+        assert db.execute("SELECT to_regclass(%s)", (f"{newer}.log_ids",)).fetchone()[0] is None
+
+
+def test_a_held_lock_is_not_waited_for_for_ever():
+    store = PostgresFacts(DSN, name("l_"))
+    assert store.db.execute("SHOW lock_timeout").fetchone()[0] == "5s"
+    store.db.execute("SET lock_timeout = '200ms'")
+    with psycopg.connect(DSN) as other:  # an open transaction: it holds the lock until the block ends
+        other.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (store.schema,))
+        with pytest.raises(psycopg.errors.LockNotAvailable), store.transaction():
+            pass
+    store.close()
