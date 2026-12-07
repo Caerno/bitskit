@@ -331,8 +331,8 @@ python -m bitskitten.mcp_server --db memory.db --facts facts.db --rights read,wr
 ```
 
 The tools above over stdio, plus `process_start` / `process_status` / `process_complete` for the BPMN files given
-(run states are kept as JSON). One server process writes the store: put one proxy for stdio servers in front of it when
-several clients share it. Hooks and scripts that must not wait for a model drop JSON files into `--queue`
+(run states are kept as JSON). One server process writes the store: a second one on the same `--db` refuses to start
+(where the system has flock, so not on Windows; `<db>.lock` names the holder), so put one proxy for stdio servers in front of it when several clients share it. Hooks and scripts that must not wait for a model drop JSON files into `--queue`
 (`{"args": {"wing", "room", "content", "added_by"}, "queued_at"}`; write under a dot name and rename); the server stores
 them whatever `--rights` says, and what it cannot take moves to `queue/rejected/` byte for byte, the reason next to it. `--registry` (`{"kinds": [...], "scopes": {name: {"aliases", "kinds"}}}`)
 makes a new record name a registered scope and kind. The queue stores what it is given and marks a record that is a copy,

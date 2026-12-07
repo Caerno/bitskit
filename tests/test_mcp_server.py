@@ -140,8 +140,11 @@ def test_the_whole_server_over_stdio(tmp_path):
                     await asyncio.sleep(0.2)
                 assert "q-1" in got and "ops/bugs" in got
                 assert "queue: 0 waiting" in (await client.call_tool("memory_overview", {})).content[0].text
+                if os.name == "posix":  # one server per store, where there is flock
+                    second = subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                    assert second.returncode != 0 and "already writes" in second.stderr
 
-    asyncio.run(asyncio.wait_for(talk(), 60))
+    asyncio.run(asyncio.wait_for(talk(), 90))
 
 
 def test_bad_rights(tmp_path):
@@ -152,6 +155,19 @@ def test_bad_rights(tmp_path):
 def test_help_runs():
     out = subprocess.run([sys.executable, "-m", "bitskitten.mcp_server", "--help"], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "--queue" in out.stdout
+
+
+def test_a_second_server_on_one_store_does_not_start(tmp_path):
+    pytest.importorskip("fcntl")
+    db = str(tmp_path / "m.db")
+    held = mcp_server.one_writer(db)
+    assert held is not None
+    args = [sys.executable, "-m", "bitskitten.mcp_server", "--db", db]
+    second = subprocess.run(args, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert second.returncode != 0 and f"pid {os.getpid()}) already writes" in second.stderr and "proxy" in second.stderr
+    assert not os.path.exists(db)  # it stopped before touching the store
+    held.close()
+    mcp_server.one_writer(db).close()  # free again once the holder is gone
 
 
 # found by review: each failed before its fix ------------------------------------------------------------------------------
@@ -260,5 +276,45 @@ def test_a_folder_among_the_files_does_not_stop_the_queue(tmp_path, mem):
 
 def test_a_registry_of_another_shape_is_found_at_the_start(tmp_path):
     reg = tmp_path / "reg.json"; reg.write_text('{"scopes": {"ops": "Operations"}}', encoding="utf-8")
+    with pytest.raises(mcp_server.RegistryError):
+        mcp_server.registry_check(str(reg))({})
+
+
+def test_a_lock_error_is_not_another_server(tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    def no_locks(*a): raise OSError(37, "No locks available")
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    with pytest.raises(OSError, match="No locks"):
+        mcp_server.one_writer(str(tmp_path / "m.db"))
+
+
+def test_a_file_replaced_while_it_is_taken_waits(tmp_path, mem, monkeypatch):
+    q = tmp_path / "queue"; q.mkdir()
+    put(q, "note.json", {"content": "The first note under this name"})
+    add = mem.add
+    def meanwhile(records):
+        put(q, ".new", {"content": "The second note under the same name"})
+        os.replace(q / ".new", q / "note.json")
+        return add(records)
+    monkeypatch.setattr(mem, "add", meanwhile)
+    mcp_server.drain(str(q), mem)
+    monkeypatch.setattr(mem, "add", add)
+    assert mcp_server.pending(str(q)) == ["note.json"]
+    mcp_server.drain(str(q), mem)
+    assert sorted(r["text"] for r in mem.records()) == ["The first note under this name", "The second note under the same name"]
+
+
+def test_deeply_nested_json_is_a_bad_file(tmp_path, mem):
+    q = tmp_path / "queue"; q.mkdir()
+    (q / "1.json").write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    assert mcp_server.drain(str(q), mem)["rejected"] == 1
+
+
+def test_a_time_without_seconds():
+    assert mcp_server.utc("2026-05-28T20:26Z") == "2026-05-28T20:26:00Z"
+
+
+def test_kinds_of_one_scope_must_be_a_list(tmp_path):
+    reg = tmp_path / "reg.json"; reg.write_text('{"scopes": {"ops": {"rooms": "bugs"}}}', encoding="utf-8")
     with pytest.raises(mcp_server.RegistryError):
         mcp_server.registry_check(str(reg))({})

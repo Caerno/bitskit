@@ -115,7 +115,8 @@ class MemoryTools:
         if self.rights is not None:
             if not self.rights <= set(RIGHTS): raise ValueError(f"rights: any of {', '.join(RIGHTS)}")
             writable = "write" in self.rights
-            if not hasattr(index, "records"): raise ValueError("rights= needs a store (search.Memory), not a bare index")
+            if not all(callable(getattr(index, m, None)) for m in ("records", "count", "similar", "set_status", "forget")):
+                raise ValueError("rights= needs a store (search.Memory), not a bare index")
         self.max_chars = max_chars
         self.ix, self.writable, self.on_remember, self.session = index, writable, on_remember, session
         self.budget, self.new_id, self.dedupe, self.one_search = budget_chars, new_id, dedupe, one_search_per_turn
@@ -273,30 +274,39 @@ class MemoryTools:
             if len(text) > self.max_chars:
                 return f"error: {len(text)} characters, the limit is {self.max_chars}: split into several records", True
             given = {k: str(a[k]).strip() for k in ("scope", "kind", "supersedes", "author") if a.get(k) and str(a[k]).strip()}
-            rec = {"id": self.new_id(f"{given.get('scope')}\n{text}"), "text": text, "kind": "note", "scope": None, **given,
-                   "keys": a.get("keys") or [], "meta": {"source": "agent", "session": self.session}}
+            keys = a.get("keys") or []
+            rec = {"id": self.new_id(text), "text": text, "kind": "note", "scope": None, **given,
+                   "keys": [keys] if isinstance(keys, str) else list(keys), "meta": {"source": "agent", "session": self.session}}
+            there = self.ix.get(rec["id"])
+            if there is not None and (there["text"], there["scope"]) != (text, rec["scope"]):  # the id is another record's
+                rec["id"] += "-" + hashlib.sha1(f"{rec['scope']}\0{text}".encode()).hexdigest()[:8]
         if self.on_remember:
             why = self.on_remember(rec)
             if why: return f"error: not saved: {why}", True
         old = self.ix.get(rec["id"])
-        if old is not None:  # kept as it is: a known record is not overwritten (status, kind, keys)
-            hidden = self.rights is not None and old.get("status") in ("superseded", "archived")
-            if self.rights is None or rec.get("supersedes") in (None, rec["id"]):
-                if not hidden: return f"already known, kept as {rec['id']}", False
-                by = f" by {old['superseded_by']}" if old.get("superseded_by") else ""
-                return (f"not saved: {rec['id']} has this text but is {old['status']}{by}, so search does not show it; "
-                        f"memory_set_status(id=\"{rec['id']}\", status=\"active\") brings it back"), True
+        if old is not None:  # kept as it is: a known record is not overwritten (status, kind)
+            if self.rights is None or rec.get("supersedes") in (None, rec["id"]): return self._known(old, rec)
             # the text is here already and now takes the place of the named record, keeping its own fields plus what is given
             rec = {**old, **{k: given[k] for k in ("kind", "author") if k in given}, "supersedes": rec["supersedes"],
                    "status": "active", "keys": [*old["keys"], *rec["keys"]]}
         elif self.rights is not None and not rec.get("supersedes"):
-            near = self.ix.similar(text, where={"scope": rec["scope"]}, top=1)
-            if near and near[0]["copy"]:
-                rec["text"] = near[0]["text"]  # the store's rule for a text it has: keeps that record, adds the keys
+            same = [self.ix.get(x["id"]) for x in self.ix.similar(text, where={"scope": rec["scope"]}, status=None) if x["copy"]]
+            if same:
+                return self._known(next((r for r in same if r["status"] not in ("superseded", "archived")), same[0]), rec)
         got = self.ix.add([rec])  # a store may answer with the id of a record that already has this text
         rid = got[0] if isinstance(got, list) and got else rec["id"]
         self.stats["remembered"] += rid == rec["id"]
         return f"{'saved' if rid == rec['id'] else 'already known, kept'} as {rid}", False
+
+    def _known(self, old, rec):
+        """memory_remember on a text the memory has: says so, and adds the keys the call brings"""
+        if self.rights is not None and old.get("status") in ("superseded", "archived"):
+            by = f" by {old['superseded_by']}" if old.get("superseded_by") else ""
+            return (f"not saved: {old['id']} has this text but is {old['status']}{by}, so search does not show it; "
+                    f"memory_set_status(id=\"{old['id']}\", status=\"active\") brings it back"), True
+        if self.rights is not None and rec["keys"] and old["status"] == "active":
+            self.ix.add([{"text": old["text"], "scope": old["scope"], "keys": rec["keys"]}])  # the store's duplicate rule adds them
+        return f"already known, kept as {old['id']}", False
 
     # tools of a store (rights=) ------------------------------------------------------------------------------------------------
     @staticmethod

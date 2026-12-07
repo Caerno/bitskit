@@ -73,7 +73,7 @@ _SAME = str.maketrans({"ё": "е", "«": '"', "»": '"', "“": '"', "”": '"',
 
 def _plain(text):
     """what two copies of one text share: case, spaces, ё, the style of quotes and dashes and the final full stop aside"""
-    return " ".join(text.lower().translate(_SAME).split()).rstrip(" .…")
+    return " ".join(unicodedata.normalize("NFC", text).lower().translate(_SAME).split()).rstrip(" .…")
 
 
 class Memory:

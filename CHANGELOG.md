@@ -9,7 +9,7 @@
 - `llm.MemoryTools(rights=)` over a store: scope/kind filters and `limit`, recent records, overview, duplicate check,
   supersedes, statuses, deletion; `max_chars=`. Without `rights=` nothing changes. `llm.FactTools`.
 - `mcp_server`: memory, facts and BPMN processes as an MCP server on stdio, with rights, a registry of scopes and kinds
-  and a queue folder it takes records from. New extra `[mcp]` (Python >= 3.10).
+  and a queue folder it takes records from; one server per store (where there is flock). New extra `[mcp]` (Python >= 3.10).
 
 ## 0.8.3 — 2026-11-29
 

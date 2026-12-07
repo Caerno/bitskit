@@ -105,7 +105,7 @@ class SQLiteFacts:
                "LEFT JOIN entities s ON s.id = f.subject LEFT JOIN entities o ON o.id = f.object")
         if where: sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY f.valid_from IS NULL, f.valid_from, f.rowid" if by_time else " ORDER BY f.rowid"
-        if limit: sql += f" LIMIT {int(limit)}"
+        if limit is not None: sql += f" LIMIT {int(limit)}"
         with self.lock:
             return [dict(zip(COLUMNS + ("subject_name", "object_name"), r)) for r in self.db.execute(sql, args)]
 

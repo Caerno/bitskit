@@ -3,8 +3,9 @@
     python -m bitskitten.mcp_server --db memory.db --facts facts.db --rights read,write,delete,process \\
         --process processes/ --registry scopes.json --queue queue/
 
-`pip install 'bitskitten[mcp]'` (Python >= 3.10 for the MCP SDK). One server process writes the store; for several clients put
-an HTTP proxy for stdio servers in front of it. The tools are `llm.MemoryTools` and `llm.FactTools` as they are, plus
+`pip install 'bitskitten[mcp]'` (Python >= 3.10 for the MCP SDK). One server process writes the store (a second one on the same --db
+refuses to start where the system has flock, a lock file next to it says who holds it); for several clients put an HTTP proxy for stdio servers in
+front of it. The tools are `llm.MemoryTools` and `llm.FactTools` as they are, plus
 process_start / process_status / process_complete over `process.Run`.
 
 --queue: a folder of JSON files {"args": {"content", "wing", "room", "added_by"?}, "queued_at"?} ("text", "scope", "kind",
@@ -21,6 +22,7 @@ from .llm.tools import FactTools, MemoryTools, OVERVIEW, RIGHTS, _obj, _unknown
 from .process import ProcessTools, Run, Toolbox, load
 
 ALL_RIGHTS = tuple(RIGHTS) + ("process",)
+_HELD = []  # lock files of the stores this process writes: only its end releases them
 
 
 class RegistryError(RuntimeError):
@@ -41,7 +43,8 @@ def registry_check(path):
             reg = json.load(fh)
         scopes = dict(reg.get("scopes") or reg.get("wings") or {})
         if not all(isinstance(v, dict) for v in scopes.values()): raise ValueError("every scope must be an object")
-        if not isinstance(reg.get("kinds") or reg.get("rooms") or [], list): raise ValueError("kinds must be a list")
+        for v in [reg, *scopes.values()]:
+            if not isinstance(v.get("kinds") or v.get("rooms") or [], list): raise ValueError("kinds must be a list")
         scope, kind = rec.get("scope"), rec.get("kind")
         known = ", ".join(sorted(scopes))
         if not scope: return f"give scope and kind; registered scopes: {known}"
@@ -56,6 +59,31 @@ def registry_check(path):
             return f"no kind {kind!r} in scope {scope!r}; kinds: {', '.join(kinds)}"
         return None
     return check
+
+
+# one writer ------------------------------------------------------------------------------------------------------------
+def one_writer(db):
+    """-> the lock file of a store, to be held open while writing it (None where there is no flock); SystemExit when another
+    process holds it. A second Memory on one file does not see what the first one writes, so a second server must not start."""
+    try:
+        import fcntl
+    except ImportError:
+        return None  # ponytail: no guard where there is no flock (Windows); msvcrt.locking if somebody serves there
+    if db == ":memory:": return None
+    fh = open(os.path.realpath(db) + ".lock", "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # held; any other error of flock is its own and goes up
+        fh.seek(0)
+        pid = fh.read().strip() or "?"
+        fh.close()
+        raise SystemExit(f"a server (pid {pid}) already writes {db}. One process writes a store: for several clients put one "
+                         "HTTP proxy for stdio servers in front of it") from None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
 
 
 # queue ------------------------------------------------------------------------------------------------------------------
@@ -76,9 +104,9 @@ def utc(stamp):
             secs = stamp
             while 1e11 < secs < 1e20: secs /= 1000  # milli-, micro- or nanoseconds
         else:
-            m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d(?::?\d\d)?)?", str(stamp or ""))
+            m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?(Z|[+-]\d\d(?::?\d\d)?)?", str(stamp or ""))
             if not m: return stamp if re.match(r"\d{4}-\d\d", str(stamp or "")) else None  # "yesterday" would sort on top
-            t, zone = time.strptime(f"{m[1]}T{m[2]}", "%Y-%m-%dT%H:%M:%S"), m[4]
+            t, zone = time.strptime(f"{m[1]}T{m[2]}{(m[3] or ':00')[:3]}", "%Y-%m-%dT%H:%M:%S"), m[4]
             if zone is None: secs = time.mktime(t)
             else:
                 east = 0 if zone == "Z" else (int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)) * (60 if zone[0] == "+" else -60)
@@ -111,7 +139,7 @@ def _locked(queue):
     with open(os.path.join(queue, ".lock"), "w") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except BlockingIOError:
             yield False; return
         yield True
 
@@ -141,7 +169,7 @@ def drain(queue, memory, check=None, duplicate_at=None):
             path, why = os.path.join(queue, name), None
             try:
                 with open(path, "rb") as fh:
-                    raw = fh.read()
+                    raw, taken = fh.read(), os.fstat(fh.fileno())
             except OSError:  # gone, or not a file we can read: it waits, the ones behind it do not
                 continue
             try:
@@ -160,12 +188,16 @@ def drain(queue, memory, check=None, duplicate_at=None):
                         like = next((x for x in near if x["copy"] or x["overlap"] >= duplicate_at), None)
                         if like: rec["meta"] = {"dup_of": like["id"], "dup_overlap": like["overlap"]}
                         out["stored" if memory.add([rec])[0] == rec["id"] else "known"] += 1
-            except (ValueError, KeyError, TypeError, AttributeError) as e:  # a bad file; a failing store or registry raises: kept
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:  # a bad file; a failing store or registry raises: kept
                 why = f"{type(e).__name__}: {e}"
-            if why:
-                _reject(queue, name, why); out["rejected"] += 1
-            else:
-                os.remove(path)
+            with contextlib.suppress(FileNotFoundError):
+                now = os.stat(path)
+                if (now.st_ino, now.st_mtime_ns) != (taken.st_ino, taken.st_mtime_ns):
+                    continue  # another file came under this name meanwhile: the next look takes it
+                if why:
+                    _reject(queue, name, why); out["rejected"] += 1
+                else:
+                    os.remove(path)
     return out
 
 
@@ -317,6 +349,7 @@ def setup(a):
 def main(argv=None):
     import asyncio
     a = parser().parse_args(argv)
+    _HELD.append(one_writer(a.db))
     if sys.version_info < (3, 10): raise SystemExit("bitskitten.mcp_server needs Python 3.10 or newer, as the MCP SDK does")
     try:
         from mcp.server.stdio import stdio_server

@@ -300,3 +300,51 @@ def test_a_known_text_that_supersedes_keeps_its_fields(mem, status):
     rec = mem.get(first)
     assert not err and (rec["kind"], rec["author"], rec["keys"], rec["status"]) == ("decisions", "ann", ["rel-1", "rel-2"], "active")
     assert mem.get("d2")["superseded_by"] == first
+
+
+def test_a_key_given_as_a_string_is_one_key(mem):
+    mt = tools(mem)
+    first = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops"})[0].split()[-1]
+    mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops", "supersedes": "d2", "keys": "REL-22"})
+    assert mem.get(first)["keys"] == ["rel-22"]
+
+
+def test_a_known_text_gets_the_new_keys(mem):
+    mt = tools(mem)
+    first = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops"})[0].split()[-1]
+    again = mt.call("memory_remember", {"text": "Releases are frozen in the last week of December", "scope": "ops", "keys": ["REL-1"]})
+    assert again == (f"already known, kept as {first}", False) and mem.get(first)["keys"] == ["rel-1"] and mem.count(status=None) == 4
+
+
+@pytest.mark.parametrize("status", ["archived", "superseded", "check"])
+def test_a_copy_of_a_record_that_is_there_adds_none(mem, status):
+    mem.add([{"id": "st", "text": "The gateway has two nodes behind one address", "scope": "ops", "kind": "state", "status": status}])
+    text, err = tools(mem).call("memory_remember", {"text": "The gateway has two nodes behind one address.", "scope": "ops"})
+    assert mem.count(status=None) == 4 and err == (status != "check") and "st" in text
+
+
+def test_a_custom_id_that_collides_loses_nothing(mem):
+    mt = tools(mem, new_id=lambda t: "note-" + t.split()[0].lower())
+    a = mt.call("memory_remember", {"text": "Releases are frozen in December", "scope": "ops"})[0].split()[-1]
+    b = mt.call("memory_remember", {"text": "Releases are announced on Monday", "scope": "ops"})[0].split()[-1]
+    assert a != b and mem.get(a)["text"] != mem.get(b)["text"]
+    assert mt.call("memory_remember", {"text": "Releases are announced on Monday", "scope": "ops"}) == (f"already known, kept as {b}", False)
+
+
+def test_rights_need_a_whole_store():
+    class Half:
+        records = []
+    with pytest.raises(ValueError):
+        MemoryTools(Half(), rights="read")
+
+
+def test_a_decomposed_copy_is_a_copy(mem):
+    import unicodedata
+    mem.add([{"id": "nfc", "text": "Йод и ёлка лежат на складе номер два", "scope": "ops"}])
+    assert mem.similar(unicodedata.normalize("NFD", "Йод и ёлка лежат на складе номер два"))[0]["copy"]
+
+
+def test_a_timeline_of_nothing(tmp_path):
+    with Facts(str(tmp_path / "f.db")) as facts:
+        facts.add("a", "b", "c")
+        assert facts.timeline(limit=0) == [] and len(facts.timeline()) == 1
