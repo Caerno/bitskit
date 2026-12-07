@@ -11,9 +11,10 @@ schema of the database for itself (`schema=`). As with the SQLite file, one proc
 What PostgreSQL does not give:
 - `forget()` deletes the rows, but not the bytes: SQLite's secure_delete has no equivalent here. The old row versions stay
   in the table files until the space is reused after VACUUM, and the WAL, replicas and backups keep them longer.
-- A text with a NUL character is refused.
+- A NUL character is refused, in a stored text and also in a query or an id (psycopg.DataError).
+- The confidence of a fact has to be a number.
 """
-import contextlib, threading
+import contextlib, sqlite3, threading
 
 import psycopg
 from psycopg import sql
@@ -27,37 +28,53 @@ HEAD = "id, seq, meta, recorded_at, kind, scope, status, source, author, superse
 VECTOR = ("record_id", "dim", "d", "c", "chunks", "title", "ntok")
 
 
+_SQLITE = sqlite3.connect(":memory:", check_same_thread=False)
+
+
 def _text(value):
-    """what SQLite keeps when a number is written into a TEXT column"""
+    """what SQLite keeps when `value` is written into a TEXT column; refuses what SQLite refuses (and bytes)"""
     if value is None or isinstance(value, str): return value
-    return str(int(value) if isinstance(value, bool) else value)
+    if isinstance(value, (bytes, bytearray, memoryview)): raise TypeError("bytes do not go into a text field")
+    return _SQLITE.execute("SELECT CAST(? AS TEXT)", (value,)).fetchone()[0]
+
+
+def _real(value):
+    """as a REAL column of SQLite: True is 1.0, NaN is NULL"""
+    return None if value is None or value != value else float(value)
 
 
 class _Schema:
     """a connection that works in one schema of its own"""
-    TABLES, DDL = (), ()
+    TABLES, REQUIRED, DDL = (), (), ()
 
     def __init__(self, dsn, schema):
         self.db = psycopg.connect(dsn, autocommit=True)
         self.schema = schema
         self.name = f"schema {schema!r} of database {self.db.info.dbname!r}"  # for error messages: no password in it
         self.db.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+        self.db.execute("SET lock_timeout = '5s'")  # as SQLite, which gives up on a busy file after 5 s
+
+    def _tables(self):
+        """the tables of the schema, if it is a new one or ours"""
+        found = {n for (n,) in self.db.execute("SELECT tablename FROM pg_tables WHERE schemaname = %s", (self.schema,))}
+        if found and not set(self.REQUIRED) <= found <= set(self.TABLES):
+            raise ValueError(f"{self.name} holds other tables: {', '.join(sorted(found))}")
+        return found
 
     def _create(self):
-        found = {n for (n,) in self.db.execute("SELECT tablename FROM pg_tables WHERE schemaname = %s", (self.schema,))}
-        if found - set(self.TABLES):
-            raise ValueError(f"{self.name} holds other tables: {', '.join(sorted(found))}")
         with self.transaction():
-            self.db.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(self.schema)))
+            # not IF NOT EXISTS: that asks for the right to create schemas even when this one is there
+            if not self.db.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (self.schema,)).fetchone():
+                self.db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
             for statement in self.DDL: self.db.execute(statement)
 
     @contextlib.contextmanager
     def transaction(self):
-        """all or nothing, one writer at a time across processes (as BEGIN IMMEDIATE); nested use joins the outer one"""
-        if self.db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
-            yield; return
+        """all or nothing, one writer at a time across processes (as BEGIN IMMEDIATE). Nested use is a savepoint: PostgreSQL
+        aborts a whole transaction on a failed statement, and its COMMIT would then drop the outer writes without an error"""
+        nested = self.db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
         with self.db.transaction():
-            self.db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (self.schema,))
+            if not nested: self.db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (self.schema,))
             yield
 
     def _dicts(self, query, args=()):
@@ -74,6 +91,7 @@ class _Schema:
 class PostgresStore(_Schema):
     """the storage of `bitskitten.search.Memory`: the methods of `search.sqlite_store.SQLiteStore`"""
     TABLES = ("meta", "records", "keys", "vectors", "log", "log_ids")
+    REQUIRED = ("meta", "records")
     DDL = (
         "CREATE TABLE IF NOT EXISTS meta(key text PRIMARY KEY, value text)",
         "CREATE TABLE IF NOT EXISTS records(id text PRIMARY KEY, seq bigint NOT NULL, text text NOT NULL, kind text, scope text, "
@@ -93,10 +111,10 @@ class PostgresStore(_Schema):
         super().__init__(dsn, schema)
 
     def open(self, schema):
-        self._create()
-        meta = dict(self.db.execute("SELECT key, value FROM meta").fetchall())
-        if meta.get("schema") not in (None, str(schema)):
+        meta = dict(self.db.execute("SELECT key, value FROM meta").fetchall()) if "meta" in self._tables() else {}
+        if meta.get("schema") not in (None, str(schema)):  # before anything is created
             raise ValueError(f"{self.name}: store schema v{meta['schema']}, this bitskitten reads v{schema}")
+        self._create()
         return meta
 
     def write_meta(self, pairs):
@@ -197,6 +215,7 @@ class PostgresFacts(_Schema):
         super().__init__(dsn, schema)
         self.lock = threading.RLock()
         try:
+            self._tables()
             self._create()
         except BaseException:
             self.close(); raise
@@ -211,7 +230,7 @@ class PostgresFacts(_Schema):
             self.db.execute("INSERT INTO entities VALUES (%s, %s) ON CONFLICT DO NOTHING", (eid, name))
 
     def insert(self, fact):
-        values = [fact.get(c) if c == "confidence" else _text(fact.get(c)) for c in FACT]
+        values = [(_real if c == "confidence" else _text)(fact.get(c)) for c in FACT]
         with self.lock:
             cur = self.db.execute(f"INSERT INTO facts ({', '.join(FACT)}) VALUES ({', '.join(['%s'] * len(FACT))}) "
                                   "ON CONFLICT (id) DO NOTHING", values)
@@ -239,7 +258,7 @@ class PostgresFacts(_Schema):
                  "LEFT JOIN entities s ON s.id = f.subject LEFT JOIN entities o ON o.id = f.object")
         if where: query += " WHERE " + " AND ".join(where)
         query += " ORDER BY f.valid_from IS NULL, f.valid_from, f.n" if by_time else " ORDER BY f.n"
-        if limit is not None: query += f" LIMIT {int(limit)}"
+        if limit is not None and int(limit) >= 0: query += f" LIMIT {int(limit)}"  # SQLite: a negative limit is none
         with self.lock:
             return self._dicts(query, args)
 
@@ -251,4 +270,5 @@ class PostgresFacts(_Schema):
                     "predicates": dict(self.db.execute("SELECT predicate, count(*) FROM facts GROUP BY 1 ORDER BY 2 DESC, 1").fetchall())}
 
     def close(self):
-        super().close()
+        with self.lock:  # waits for a transaction of another thread
+            super().close()

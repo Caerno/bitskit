@@ -1,5 +1,6 @@
 """BITSKITTEN_STORE=postgres (with BITSKITTEN_PG_DSN) runs the Memory and Facts tests on examples/postgres_store.py instead of
-SQLite: a file path then stands for a schema of its own. Without it nothing here does anything."""
+SQLite: a file path then stands for a schema of its own. Without it nothing here does anything. Tests that start the server
+in a subprocess stay on SQLite: the server has no option for another store."""
 import hashlib, os, sys, uuid
 
 import pytest
