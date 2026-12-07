@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-07
+
+Agent memory as a server: a store for records and one for facts, tools with rights over them, MCP.
 
 - `facts.Facts`: facts with a time window (subject - predicate - object, valid from/to) on SQLite; `query(as_of=)`,
   `invalidate`, `timeline`, `stats`. All SQL is in `SQLiteFacts`; `Facts(store=)` takes another.

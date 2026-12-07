@@ -19,7 +19,7 @@ import importlib.util
 
 from ._deps import missing as _missing
 
-__version__ = "0.8.3"
+__version__ = "0.9.0"
 
 _EXPORTS = {
     "ThompsonScheduler": "bandit", "pass_power": "bandit",
