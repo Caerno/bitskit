@@ -7,6 +7,6 @@ No network code and no provider SDK here: the loops take your own `send(messages
 
 Usage statistics from the log: `python -m bitskitten.llm.report usage.jsonl`.
 """
-from .tools import MemoryTools, run_anthropic, run_openai, usage_of, text_id
+from .tools import MemoryTools, FactTools, run_anthropic, run_openai, usage_of, text_id
 
-__all__ = ["MemoryTools", "run_anthropic", "run_openai", "usage_of", "text_id"]
+__all__ = ["MemoryTools", "FactTools", "run_anthropic", "run_openai", "usage_of", "text_id"]

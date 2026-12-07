@@ -39,7 +39,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install '.[test]'
-      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py tests/test_metrics_review.py tests/test_package_review.py
+      - run: pytest -q tests/test_boundary.py tests/test_bandit.py tests/test_qa.py tests/test_qa_*.py tests/test_process*.py tests/test_tools.py tests/test_chunk_graph.py tests/test_memory_store.py tests/test_memory_review.py tests/test_metrics_review.py tests/test_package_review.py tests/test_facts.py tests/test_store_tools.py tests/test_mcp_server.py
       - run: pip install PyYAML && pytest -q tests/test_nollm_*.py   # the bot without PyStemmer
 
   one-extra:
@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extra: [ml, eda, search, nollm]
+        extra: [ml, eda, search, nollm, mcp]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

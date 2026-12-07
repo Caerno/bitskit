@@ -15,6 +15,7 @@ pip install 'bitskitten[ml]'      # + pandas, scikit-learn: encoders, NanFixer, 
 pip install 'bitskitten[eda]'     # + pandas, matplotlib, seaborn: reports and plots
 pip install 'bitskitten[search]'  # + onnxruntime, tokenizers: memory search for agents
 pip install 'bitskitten[nollm]'   # + PyYAML, PyStemmer: a bot with no LLM, configured by YAML
+pip install 'bitskitten[mcp]'     # + the MCP SDK (Python >= 3.10) and search: memory, facts, processes as an MCP server
 pip install 'bitskitten[all]'     # everything
 ```
 
@@ -257,8 +258,10 @@ mem.forget([old])                                              # gone for good
 
 - **Accepted** = committed: searchable at once, survives a restart; a failed check raises, nothing is half-written.
 - **Exact duplicates**: the same text (case and spaces aside) in the same scope as an active record adds nothing — `add`
-  returns the existing id and adds the new keys to it; within one batch the last record of an id wins. Near-duplicates
-  are not looked for.
+  returns the existing id and adds the new keys to it; within one batch the last record of an id wins. `add` does not look
+  for near-duplicates; `similar(text)` does, when asked.
+- **Without a query:** `records(where=, limit=)` gives the newest records, `count(by="scope", where=)` counts them,
+  `similar(text)` gives the closest ones with a cosine every chunk of the text reaches.
 - **Vectors** are stored with the model (sha256 of the ONNX file), its dimension, `dense_text` and the chunker version:
   reopening does not re-encode; a file built with another of these refuses to open until `rebuild=True`, which swaps
   vectors and settings in one transaction. A file that is not a store, or a newer schema, is refused untouched.
@@ -267,6 +270,24 @@ mem.forget([old])                                              # gone for good
 - **`forget`** deletes the record, its chunks, vectors and keys, links to it, and the store's own log lines that showed it;
   SQLite `secure_delete` overwrites the freed bytes. It cannot reach a log you write elsewhere (`log=`), backups or copies
   of the file; `log_query_text=False` keeps query text out of every log.
+
+## Facts with a time window
+
+```python
+from bitskitten.facts import Facts                    # standard library only
+facts = Facts("facts.db")                             # a file of its own, next to the memory
+facts.add("billing", "runs on", "postgres 14", valid_from="2025-01-10")
+facts.invalidate("billing", "runs on", "postgres 14", ended="2026-03-01")
+facts.add("billing", "runs on", "postgres 16", valid_from="2026-03-01")
+facts.query("billing")                                # both, "current" says which one holds
+facts.query("billing", as_of="2025-06-01")            # only what held then
+facts.timeline("billing"); facts.stats()
+```
+
+A fact is subject - predicate - object with a window it was true in; nothing is deleted when it stops being true. Names
+match without case, a space and `_` are the same. Dates are ISO strings, both ends of a window count (on the day of a
+change `as_of` sees both facts); "current" means that no end is recorded. All SQL is in `SQLiteFacts`: `Facts(store=)` takes another object with
+the same methods.
 
 ## Memory as LLM tools
 
@@ -292,6 +313,27 @@ python -m bitskitten.llm.report usage.jsonl --by session --price 0.10 0.50
 
 Results are framed as data, not instructions. The frame is formatting of untrusted text, not a defence against prompt
 injection.
+
+Over a `Memory`, `rights=` gives the whole set: `MemoryTools(mem, rights=("read", "write", "delete"))` adds scope and kind
+filters to search, `memory_recent`, `memory_overview`, `memory_check_duplicate` (read), `memory_set_status` and
+supersedes (write), `memory_forget` (delete). `duplicate_at=` makes `memory_remember` refuse a near copy.
+`FactTools(facts, rights=("read", "write"))` is the same for facts: `fact_query`, `fact_timeline`, `fact_stats`,
+`fact_add`, `fact_invalidate`.
+
+## MCP server
+
+```bash
+python -m bitskitten.mcp_server --db memory.db --facts facts.db --rights read,write,delete,process \
+    --process processes/ --registry scopes.json --queue queue/ --duplicate-at 0.98
+```
+
+The tools above over stdio, plus `process_start` / `process_status` / `process_complete` for the BPMN files given
+(run states are kept as JSON). One server process writes the store: put one proxy for stdio servers in front of it when
+several clients share it. Hooks and scripts that must not wait for a model drop JSON files into `--queue`
+(`{"args": {"wing", "room", "content", "added_by"}, "queued_at"}`; write under a dot name and rename); the server stores
+them whatever `--rights` says, and what it cannot take moves to `queue/rejected/` byte for byte, the reason next to it. `--registry` (`{"kinds": [...], "scopes": {name: {"aliases", "kinds"}}}`)
+makes a new record name a registered scope and kind. `--abstain-below` and `--duplicate-at` depend on the model: check
+them on your own records. The server has no authentication: it is for stdio and a loopback proxy.
 
 ## Agent on a BPMN process
 

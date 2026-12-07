@@ -6,10 +6,12 @@
     from bitskitten.llm import MemoryTools, run_anthropic           # numpy only: memory tools for LLM agents
     from bitskitten.process import load, Run, run_process           # numpy only: an agent walking a BPMN process
     from bitskitten.search import Index, Memory, fetch_model        # pip install 'bitskitten[search]'; Memory = on SQLite
+    from bitskitten.facts import Facts                               # standard library: facts with a time window, on SQLite
+    python -m bitskitten.mcp_server --db memory.db                  # pip install 'bitskitten[mcp]'; the above as an MCP server
     from bitskitten.nollm import Bot, Cards, as_delegate             # a bot with no LLM; 'bitskitten[nollm]' for YAML configs
 
 One distribution, independent parts: a name is imported only when you use it, so `import bitskitten` and the
-light parts (qa, bandit, metrics, input, llm, process, codegraph, nollm) do not load pandas, scikit-learn or matplotlib. A part whose extra is
+light parts (qa, bandit, metrics, input, llm, process, codegraph, nollm, facts) do not load pandas, scikit-learn or matplotlib. A part whose extra is
 not installed says which one to install. Submodules stay importable on their own (`from bitskitten import output`).
 '''
 import importlib
@@ -29,10 +31,10 @@ _EXPORTS = {
     "imperfection": "output", "informer": "output", "informer_print": "output", "multicolumn": "output",
     "plot_conf_map": "output", "plot_some_scatters": "output", "img_squeeze": "output", "img_framaker": "output",
     "Index": "search", "Memory": "search", "fetch_model": "search",
-    "MemoryTools": "llm", "run_anthropic": "llm", "run_openai": "llm",
+    "MemoryTools": "llm", "FactTools": "llm", "Facts": "facts", "run_anthropic": "llm", "run_openai": "llm",
     "load_process": "process", "Run": "process", "run_process": "process",
 }
-_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph", "nollm"}
+_SUBMODULES = {"bandit", "classes", "input", "metrics", "text", "output", "qa", "search", "llm", "process", "codegraph", "nollm", "facts"}
 
 _MODULE_EXTRA = {"classes": "ml", "metrics": "ml", "output": "eda", "text": "eda", "search": "search"}
 _NEEDS = {"classes": ("pandas", "sklearn"), "output": ("pandas", "matplotlib", "seaborn"), "text": ("pandas",),

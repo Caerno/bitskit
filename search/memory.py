@@ -313,6 +313,49 @@ class Memory:
         with self.lock:
             return self.db.execute("SELECT count(*) FROM records").fetchone()[0]
 
+    def records(self, where=None, status=SEARCHED, limit=None):
+        """records without a query, newest first (by happened_at, else recorded_at): "the last N of this scope".
+        where= and status as in search. -> full records, as get()"""
+        with self.lock:
+            allowed = set(self._filter(where, status))
+            rows = self._rows("SELECT id FROM records ORDER BY coalesce(happened_at, recorded_at) DESC, seq DESC")
+            return [self.get(i) for i in [r["id"] for r in rows if r["id"] in allowed][:limit]]
+
+    def count(self, by=None, where=None, status=SEARCHED):
+        """how many records pass where= and status; by="scope" (a field or a meta key) -> {value: n},
+        by=("scope", "kind") -> {(scope, kind): n}"""
+        with self.lock:
+            allowed = set(self._filter(where, status))
+            if by is None: return len(allowed)
+            names, out = (by,) if isinstance(by, str) else tuple(by), {}
+            for r in self._rows(f"SELECT id, meta, recorded_at, {', '.join(COLUMNS)} FROM records"):
+                if r["id"] not in allowed: continue
+                meta = json.loads(r["meta"] or "{}")
+                v = (r[k] if k in r else meta.get(k) for k in names)
+                v = tuple(json.dumps(x, ensure_ascii=False, sort_keys=True) if isinstance(x, (list, dict)) else x for x in v)
+                v = v[0] if isinstance(by, str) else v
+                out[v] = out.get(v, 0) + 1
+            return out
+
+    def similar(self, text, where=None, status=SEARCHED, top=5):
+        """records closest in meaning to `text`, for "is this already known?": [{"id", "similarity", "text"}], best first.
+        similarity is the cosine that every chunk of `text` reaches in the record (the weakest chunk counts), so a text that
+        adds something to a record does not score as its copy. What counts as a duplicate depends on the model."""
+        e = self.ix.encode([{"id": "", "text": text or ""}])  # outside the lock, like add
+        if not e["records"]: return []
+        with self.lock:
+            ix = self.ix
+            if not ix.ids: return []
+            allowed = set(self._filter(where, status))
+            starts = np.searchsorted(ix.own, np.arange(len(ix.ids)))  # chunks of a record are contiguous, in record order
+            sim = np.maximum.reduceat(ix.C @ e["C"].T, starts, axis=0).min(axis=1)
+            out = []
+            for i in np.argsort(-sim):
+                if len(out) == top: break
+                if ix.ids[i] in allowed:
+                    out.append({"id": ix.ids[i], "similarity": round(float(sim[i]), 4), "text": ix.text[i]})
+            return out
+
     def _filter(self, where, status):
         """ids allowed by where= (record fields and top-level meta keys, equality; a meta key the record lacks never
         matches, not even None) and status"""

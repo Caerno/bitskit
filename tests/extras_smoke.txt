@@ -7,3 +7,5 @@ search:
 from bitskitten.search import Index, Memory, fetch_model, chunk; import onnxruntime, tokenizers
 nollm:
 from bitskitten.nollm import Bot, examples_dir; import Stemmer; s = Bot.from_yaml(examples_dir() + "/support.yaml").turn("как вернуть товар"); assert "faq" in s.signals
+mcp:
+from bitskitten.mcp_server import build, parser; from bitskitten.process import Toolbox; build(Toolbox()); parser(); import onnxruntime

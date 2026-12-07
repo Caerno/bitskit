@@ -15,7 +15,10 @@ A record already shown in this conversation with the same text is not sent again
 
 Counting: `mt.stats` holds the conversation's tool calls, records shown and skipped as repeats, characters returned, and the
 provider's token usage read from each response by the loops; at the end of each turn the loops add the ids the answer cites
-and write one "turn" line to the index usage log. `python -m bitskitten.llm.report <log.jsonl>` prints the totals."""
+and write one "turn" line to the index usage log. `python -m bitskitten.llm.report <log.jsonl>` prints the totals.
+
+A store (`search.Memory`) with `rights=` gets the whole set: scope and kind filters, recent records, counts, near-duplicate
+check, supersedes and statuses ("write"), deletion ("delete"). `FactTools` does the same for `bitskitten.facts.Facts`."""
 import hashlib, json, re, secrets
 
 SEARCH, GET, REMEMBER = "memory_search", "memory_get", "memory_remember"
@@ -41,6 +44,54 @@ SPECS = {
 }
 
 
+RECENT, OVERVIEW, DUPLICATE = "memory_recent", "memory_overview", "memory_check_duplicate"
+SET_STATUS, FORGET = "memory_set_status", "memory_forget"
+RIGHTS = {"read": (SEARCH, GET, RECENT, OVERVIEW, DUPLICATE), "write": (REMEMBER, SET_STATUS), "delete": (FORGET,)}
+
+
+def _obj(props, *required):
+    return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
+
+
+def _unknown(args, schema):
+    """the answer to arguments a tool does not take (a model may use another tool's names), or None"""
+    extra = [k for k, v in args.items() if k not in schema["properties"] and v not in (None, "")]
+    if not extra: return None
+    return f"error: unknown argument(s) {', '.join(extra)}; this tool takes: {', '.join(schema['properties']) or 'none'}"
+
+
+_TEXT = {"type": "string"}
+_SCOPE = {"type": "string", "description": "project or area the record belongs to (memory_overview lists them)"}
+_KIND = {"type": "string", "description": "type of record, e.g. decisions, bugs, findings"}
+_LIMIT = lambda top: {"type": "integer", "minimum": 1, "maximum": top}
+
+STORE_SPECS = {
+    SEARCH: {"description": SPECS[SEARCH]["description"] + " Filter by scope or kind when you know them.",
+             "schema": _obj({**SPECS[SEARCH]["schema"]["properties"], "page": {"type": "integer", "minimum": 1},
+                             "limit": {**_LIMIT(15), "description": "how many results, 5 by default"}, "scope": _SCOPE, "kind": _KIND},
+                            "query")},
+    GET: SPECS[GET],
+    REMEMBER: {"description": SPECS[REMEMBER]["description"] + " Give scope and kind. If it corrects an older record, pass "
+                              "that record's id as supersedes.",
+               "schema": _obj({"text": _TEXT, "scope": _SCOPE, "kind": _KIND, "supersedes": _TEXT,
+                               "keys": {"type": "array", "items": _TEXT, "description": "exact keys to find it by: ticket ids, file names"},
+                               "author": _TEXT}, "text")},
+    RECENT: {"description": "The latest records, newest first, without a search query: of a scope, a kind or an author "
+                            "(a diary: kind=diary and your name as author).",
+             "schema": _obj({"scope": _SCOPE, "kind": _KIND, "author": _TEXT, "limit": _LIMIT(50)})},
+    OVERVIEW: {"description": "What the memory holds: record counts by scope and by kind; with scope, the kinds inside it.",
+               "schema": _obj({"scope": _SCOPE})},
+    DUPLICATE: {"description": "Is this already known? The closest records to a text, with their similarity.",
+                "schema": _obj({"text": _TEXT}, "text")},
+    SET_STATUS: {"description": "Set a record's status. archived = out of the search, still readable by id; active = back.",
+                 "schema": _obj({"id": _TEXT, "status": {"type": "string", "enum": ["active", "check", "superseded", "archived"]}},
+                                "id", "status")},
+    FORGET: {"description": "Delete a record for good. Irreversible: for mistakes and personal data; to retire outdated knowledge "
+                            "use supersedes or memory_set_status.",
+             "schema": _obj({"id": _TEXT}, "id")},
+}
+
+
 def text_id(text):
     """id from normalised text: the same lesson saved twice is one record"""
     return "mem-" + hashlib.sha1(re.sub(r"\s+", " ", text.strip().lower()).encode()).hexdigest()[:10]
@@ -48,19 +99,29 @@ def text_id(text):
 
 class MemoryTools:
     def __init__(self, index, writable=False, on_remember=None, session=None, budget_chars=6000, descriptions=None, new_id=text_id,
-                 dedupe=True, one_search_per_turn=True):
+                 dedupe=True, one_search_per_turn=True, rights=None, max_chars=4000, duplicate_at=None):
         """index: bitskitten.search.Index. writable: expose memory_remember (the record is searchable at once).
         on_remember(record) -> None to accept (may edit the record: filter, meta, persist) or a str = reason to refuse.
         session: passed to the usage log. budget_chars: text per search result page (characters: the LLM's tokenizer is not ours).
         descriptions: {tool name: text} to override the default tool descriptions (they are prompt text).
         dedupe: a record whose text was already shown in this conversation comes back as a one-line reference.
         one_search_per_turn: a second search in the same model turn (parallel calls) is not run — the model reads the first
-        results and searches again next turn if needed. Active only under a loop that marks turns (new_turn)."""
+        results and searches again next turn if needed. Active only under a loop that marks turns (new_turn).
+        rights: for a store (search.Memory), any of "read", "write", "delete": the full set of tools (see RIGHTS); then writable
+        is not used. max_chars: a longer memory_remember text is refused with rights, cut without. duplicate_at: with rights,
+        memory_remember refuses a text this similar to a record (Memory.similar), unless it says which record it supersedes."""
+        self.rights = None if rights is None else {rights} if isinstance(rights, str) else set(rights)
+        if self.rights is not None:
+            if not self.rights <= set(RIGHTS): raise ValueError(f"rights: any of {', '.join(RIGHTS)}")
+            writable = "write" in self.rights
+            if not hasattr(index, "records"): raise ValueError("rights= needs a store (search.Memory), not a bare index")
+        self.max_chars, self.duplicate_at = max_chars, duplicate_at
         self.ix, self.writable, self.on_remember, self.session = index, writable, on_remember, session
         self.budget, self.new_id, self.dedupe, self.one_search = budget_chars, new_id, dedupe, one_search_per_turn
         self._turn_searches = None  # None until a loop calls new_turn()
         self.tags = {}  # extra fields for this object's "turn" log lines (run_process puts its run and step ids here)
-        self.desc = {n: (descriptions or {}).get(n, SPECS[n]["description"]) for n in SPECS}
+        self.specs = SPECS if self.rights is None else STORE_SPECS
+        self.desc = {n: (descriptions or {}).get(n, self.specs[n]["description"]) for n in self.specs}
         self.reset()
 
     def reset(self):
@@ -96,13 +157,15 @@ class MemoryTools:
 
     @property
     def names(self):
+        if self.rights is not None:
+            return [n for r, names in RIGHTS.items() if r in self.rights for n in names]
         return [SEARCH, GET] + ([REMEMBER] if self.writable else [])
 
     def anthropic(self):
-        return [{"name": n, "description": self.desc[n], "input_schema": SPECS[n]["schema"]} for n in self.names]
+        return [{"name": n, "description": self.desc[n], "input_schema": self.specs[n]["schema"]} for n in self.names]
 
     def openai(self):
-        return [{"type": "function", "function": {"name": n, "description": self.desc[n], "parameters": SPECS[n]["schema"]}}
+        return [{"type": "function", "function": {"name": n, "description": self.desc[n], "parameters": self.specs[n]["schema"]}}
                 for n in self.names]
 
     def call(self, name, args):
@@ -115,9 +178,13 @@ class MemoryTools:
         try:
             if isinstance(args, str): args = json.loads(args or "{}")
             if not isinstance(args, dict): return "error: arguments must be a JSON object", True
-            if name == SEARCH: return self._search(args)
-            if name == GET: return self._get(args)
-            if name == REMEMBER and self.writable: return self._remember(args)
+            run = {SEARCH: self._search, GET: self._get, REMEMBER: self._remember, RECENT: self._recent, OVERVIEW: self._overview,
+                   DUPLICATE: self._duplicate, SET_STATUS: self._set_status, FORGET: self._forget}
+            if name in self.names:
+                if self.rights is not None:
+                    bad = _unknown(args, self.specs[name]["schema"])
+                    if bad: return bad, True
+                return run[name](args)
             return f"error: unknown tool {name!r}; available: {', '.join(self.names)}", True
         except Exception as e:  # bad model input or a failing hook goes back to the model, not up the loop
             return f"error: {type(e).__name__}: {e}"[:400], True
@@ -138,7 +205,14 @@ class MemoryTools:
         if not q: return "error: empty query", True
         try: page = int(a.get("page") or 1)
         except (TypeError, ValueError): page = 1
-        page = min(max(page, 1), 2)
+        store, limit, where = self.rights is not None, None, {}
+        if store:
+            deep = getattr(getattr(self.ix, "ix", None), "depth", 10)
+            pages = -(-deep // getattr(self.ix.ix, "page_size", 5))
+            try: limit = min(max(int(a["limit"]), 1), deep) if a.get("limit") else None
+            except (TypeError, ValueError): limit = None
+            where = {k: str(a[k]) for k in ("scope", "kind") if a.get(k)}
+        page = min(max(page, 1), pages if store else 2)
         st = self.stats
         if self.one_search and self._turn_searches is not None:
             if self._turn_searches >= 1:
@@ -147,22 +221,33 @@ class MemoryTools:
                         "search again in your next turn."), True
             self._turn_searches += 1
         st["searches"] += 1; st["page2"] += page == 2
-        r = self.ix.search(q, page=page, session=self.session)
+        kw = {"where": where} if where else {}
+        r = self.ix.search(q, page=page, session=self.session, **kw)
+        found, more, at = list(r["results"]), r["has_more"], page
+        while limit and len(found) < limit and more and at < pages:
+            at += 1
+            nxt = self.ix.search(q, page=at, session=self.session, **kw)
+            have = {x["id"] for x in found}
+            found, more = found + [x for x in nxt["results"] if x["id"] not in have], nxt["has_more"]
+        if limit: found, more = found[:limit], more or len(found) > limit
         st["abstained"] += bool(r["abstain"])
-        hits = r["results"][:3] if r["abstain"] else r["results"]
+        hits = found[:3] if r["abstain"] else found
         if not hits: return ("No records." if page == 1 else "No more records."), False
         old = [self.dedupe and self._seen(h["id"], h["text"]) for h in hits]
         if not self.dedupe:
             for h in hits: self._seen(h["id"], h["text"])
         head = ("No confident match in memory; weak results below, check before relying on them." if r["abstain"]
-                else f"{len(hits)} results, page {page}.") + (" More: same query with page=2." if r["has_more"] and not r["abstain"] else "")
-        each, parts = _cap([len(h["text"]) for h, o in zip(hits, old) if not o] or [0], self.budget), []
+                else f"{len(hits)} results, page {page}.") + ((" More: ask with a larger limit." if limit else f" More: same query with page={page + 1 if store else 2}.")
+                                                     if more and not r["abstain"] else "")
+        budget = self.budget * (-(-len(hits) // 5) if store else 1)
+        each, parts = _cap([len(h["text"]) for h, o in zip(hits, old) if not o] or [0], budget), []
         for h, o in zip(hits, old):
             if o:
                 st["repeats_skipped"] += 1; parts.append(f"[{h['pos']}] id={h['id']}: shown earlier in this conversation, same text"); continue
             st["records_shown"] += 1
             cut = len(h["text"]) > each
             note = " (part of the record; memory_get for all)" if h.get("partial") or cut else ""
+            if store: note = f" · {self._label(self.ix.get(h['id']))}{note}"
             parts.append(f"[{h['pos']}] id={h['id']}{note}\n{h['text'][:each]}")
         return self._frame(head, "\n\n".join(parts)), False
 
@@ -171,21 +256,180 @@ class MemoryTools:
         rec = self.ix.get(str(a.get("id") or ""))
         if rec is None: return f"error: no record with id {a.get('id')!r}", True
         t = rec["text"]; self._seen(rec["id"], t)
-        return self._frame(f"id={rec['id']}" + (" (cut)" if len(t) > 3 * self.budget else ""), t[:3 * self.budget]), False
+        head = f"id={rec['id']}"
+        if self.rights is not None:
+            head += f" · {self._label(rec)}" + "".join(f" · {k}={rec[k]}" for k in ("author", "source", "supersedes", "superseded_by")
+                                                       if rec.get(k)) + (f" · keys: {', '.join(rec['keys'])}" if rec.get("keys") else "")
+        top = 3 * self.budget if self.rights is None else max(3 * self.budget, self.max_chars)
+        return self._frame(head + (" (cut)" if len(t) > top else ""), t[:top]), False
 
     def _remember(self, a):
         text = str(a.get("text") or "").strip()
         if len(text) < 20: return "error: too short to be useful later; write 1-5 self-contained sentences", True
-        rec = {"id": self.new_id(text), "text": text[:4000], "meta": {"source": "agent", "session": self.session}}
+        if self.rights is None:
+            rec = {"id": self.new_id(text), "text": text[:self.max_chars], "meta": {"source": "agent", "session": self.session}}
+        else:
+            if len(text) > self.max_chars:
+                return f"error: {len(text)} characters, the limit is {self.max_chars}: split into several records", True
+            given = {k: str(a[k]).strip() for k in ("scope", "kind", "supersedes", "author") if a.get(k) and str(a[k]).strip()}
+            rec = {"id": self.new_id(f"{given.get('scope')}\n{text}"), "text": text, "kind": "note", "scope": None, **given,
+                   "keys": a.get("keys") or [], "meta": {"source": "agent", "session": self.session}}
         if self.on_remember:
             why = self.on_remember(rec)
             if why: return f"error: not saved: {why}", True
-        if self.ix.get(rec["id"]) is not None:  # kept as it is: a known record is not overwritten (status, kind, keys)
-            return f"already known, kept as {rec['id']}", False
+        old = self.ix.get(rec["id"])
+        if old is not None:  # kept as it is: a known record is not overwritten (status, kind, keys)
+            hidden = self.rights is not None and old.get("status") in ("superseded", "archived")
+            if hidden and rec.get("supersedes"):
+                rec["status"] = "active"  # back to an earlier text: it returns and replaces the named record
+            elif hidden:
+                by = f" by {old['superseded_by']}" if old.get("superseded_by") else ""
+                return (f"not saved: {rec['id']} has this text but is {old['status']}{by}, so search does not show it; "
+                        f"memory_set_status(id=\"{rec['id']}\", status=\"active\") brings it back"), True
+            else:
+                return f"already known, kept as {rec['id']}", False
+        if self.rights is not None and self.duplicate_at and not rec.get("supersedes"):
+            near = self.ix.similar(text, where={"scope": rec["scope"]}, top=1)
+            if near and near[0]["similarity"] >= self.duplicate_at:
+                return (f"not saved: nearly the same as {near[0]['id']} (similarity {near[0]['similarity']:.2f}). Read it with "
+                        f"memory_get; if yours corrects it, save again with supersedes=\"{near[0]['id']}\"."), True
         got = self.ix.add([rec])  # a store may answer with the id of a record that already has this text
         rid = got[0] if isinstance(got, list) and got else rec["id"]
         self.stats["remembered"] += rid == rec["id"]
         return f"{'saved' if rid == rec['id'] else 'already known, kept'} as {rid}", False
+
+    # tools of a store (rights=) ------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _label(rec):
+        """"scope/kind, status, date" of a stored record"""
+        when = (rec.get("happened_at") or rec.get("recorded_at") or "")[:10]
+        status = rec.get("status")
+        return f"{rec.get('scope') or '-'}/{rec.get('kind')}" + (f", {status}" if status != "active" else "") + f", {when}"
+
+    def _recent(self, a):
+        where = {k: str(a[k]) for k in ("scope", "kind", "author") if a.get(k)}
+        try: n = min(max(int(a.get("limit") or 10), 1), 50)
+        except (TypeError, ValueError): n = 10
+        rows = self.ix.records(where, limit=n)
+        if not rows: return "No records.", False
+        each = _cap([len(r["text"]) for r in rows], self.budget * 2)
+        body = "\n\n".join(f"id={r['id']} · {self._label(r)}{' (cut)' if len(r['text']) > each else ''}\n{r['text'][:each]}" for r in rows)
+        return self._frame(f"{len(rows)} latest records, newest first.", body), False
+
+    def _overview(self, a):
+        def line(counts, top=None):
+            items = sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))
+            rest = f", and {len(items) - top} more" if top and len(items) > top else ""
+            return ", ".join(f"{k or '-'} {n}" for k, n in items[:top]) + rest
+        if a.get("scope"):
+            kinds = self.ix.count(by="kind", where={"scope": str(a["scope"])})
+            return f"scope {a['scope']}: {sum(kinds.values())} records\nkinds: {line(kinds)}", False
+        scopes, kinds = self.ix.count(by="scope"), self.ix.count(by="kind")
+        return f"{sum(scopes.values())} records in {len(scopes)} scopes\nscopes: {line(scopes)}\nkinds: {line(kinds, 40)}", False
+
+    def _duplicate(self, a):
+        text = str(a.get("text") or "").strip()
+        if not text: return "error: empty text", True
+        near, bar = self.ix.similar(text, top=5), self.duplicate_at or 0.95
+        if not near: return "No records.", False
+        dup = sum(x["similarity"] >= bar for x in near)
+        head = f"{dup} near duplicate(s), similarity >= {bar}." if dup else f"No near duplicate (>= {bar}); the closest records below."
+        body = "\n\n".join(f"id={x['id']} similarity {x['similarity']:.2f}\n{x['text'][:400]}" for x in near[:max(dup, 3)])
+        return self._frame(head, body), False
+
+    def _set_status(self, a):
+        rid, status = str(a.get("id") or ""), str(a.get("status") or "")
+        if self.ix.get(rid) is None: return f"error: no record with id {rid!r}", True
+        self.ix.set_status(rid, status)
+        return f"{rid}: status is now {status}", False
+
+    def _forget(self, a):
+        rid = str(a.get("id") or "")
+        return (f"deleted {rid}", False) if rid and self.ix.forget([rid]) else (f"error: no record with id {rid!r}", True)
+
+
+class FactTools:
+    """facts (bitskitten.facts.Facts) as tools; rights: "read" (query, timeline, stats) and "write" (add, invalidate)"""
+
+    SPECS = {
+        "fact_query": ("read", "Facts about an entity: who or what it relates to, and from when to when. as_of: only what held then.",
+                       _obj({"entity": _TEXT, "as_of": {"type": "string", "description": "YYYY-MM-DD"},
+                             "direction": {"type": "string", "enum": ["both", "outgoing", "incoming"]}}, "entity")),
+        "fact_timeline": ("read", "Facts in the order they began, of one entity or (without it) the first 100 of all.",
+                          _obj({"entity": _TEXT})),
+        "fact_stats": ("read", "How many facts and entities there are, and the relation names in use.", _obj({})),
+        "fact_add": ("write", "Record a fact: subject, predicate, object, optionally since when (and until when, if it is "
+                              "already over). Short names, e.g. (billing, runs_on, postgres 16).",
+                     _obj({"subject": _TEXT, "predicate": _TEXT, "object": _TEXT, "valid_from": {"type": "string", "description": "YYYY-MM-DD"},
+                           "valid_to": {"type": "string", "description": "YYYY-MM-DD, only for what no longer holds"},
+                           "source": {"type": "string", "description": "id of the memory record that says so"}},
+                          "subject", "predicate", "object")),
+        "fact_invalidate": ("write", "A fact stopped being true: close it with the date (today by default). It stays visible "
+                                     "for earlier dates.",
+                            _obj({"subject": _TEXT, "predicate": _TEXT, "object": _TEXT, "ended": {"type": "string", "description": "YYYY-MM-DD"}},
+                                 "subject", "predicate", "object")),
+    }
+
+    def __init__(self, facts, rights=("read",)):
+        self.facts, self.rights = facts, {rights} if isinstance(rights, str) else set(rights)
+
+    @property
+    def names(self):
+        return [n for n, (right, _, _) in self.SPECS.items() if right in self.rights]
+
+    def anthropic(self):
+        return [{"name": n, "description": self.SPECS[n][1], "input_schema": self.SPECS[n][2]} for n in self.names]
+
+    def openai(self):
+        return [{"type": "function", "function": {"name": n, "description": self.SPECS[n][1], "parameters": self.SPECS[n][2]}}
+                for n in self.names]
+
+    def call(self, name, args):
+        try:
+            if isinstance(args, str): args = json.loads(args or "{}")
+            if not isinstance(args, dict): return "error: arguments must be a JSON object", True
+            if name not in self.names: return f"error: unknown tool {name!r}; available: {', '.join(self.names)}", True
+            bad = _unknown(args, self.SPECS[name][2])
+            if bad: return bad, True
+            return getattr(self, "_" + name[5:])({k: v for k, v in args.items() if v not in (None, "")})
+        except Exception as e:
+            return f"error: {type(e).__name__}: {e}"[:400], True
+
+    @staticmethod
+    def _line(f):
+        span = f"{f['valid_from'] or '?'} .. {f['valid_to'] or 'now'}"
+        return f"- {f['subject']} -> {f['predicate']} -> {f['object']}  [{span}]" + (f"  ({f['source']})" if f["source"] else "")
+
+    def _show(self, head, facts):
+        if not facts: return f"{head}: no facts.", False
+        lines = [self._line(f) for f in facts[:300]] + ([f"... and {len(facts) - 300} more"] if len(facts) > 300 else [])
+        return MemoryTools._frame(f"{head}: {len(facts)} facts.", "\n".join(lines)), False
+
+    def _query(self, a):
+        got = self.facts.query(a["entity"], as_of=a.get("as_of"), direction=a.get("direction", "both"))
+        return self._show(f"{a['entity']}" + (f" as of {a['as_of']}" if a.get("as_of") else ""), got)
+
+    def _timeline(self, a):
+        return self._show(a.get("entity") or "all", self.facts.timeline(a.get("entity")))
+
+    def _stats(self, a):
+        s = self.facts.stats(); top = list(s["predicates"].items())
+        names = ", ".join(f"{k} {n}" for k, n in top[:30]) + (f", and {len(top) - 30} more" if len(top) > 30 else "")
+        return (f"{s['facts']} facts ({s['current']} current, {s['expired']} expired), {s['entities']} entities, "
+                f"{len(top)} relation names: {names}"), False
+
+    def _add(self, a):
+        what = f"{a['subject']} -> {a['predicate']} -> {a['object']}"
+        known = None if a.get("valid_to") else self.facts.current(a["subject"], a["predicate"], a["object"])
+        if known: return f"already holds, kept as it was: {what} ({known})", False
+        fid = self.facts.add(a["subject"], a["predicate"], a["object"], valid_from=a.get("valid_from"), valid_to=a.get("valid_to"),
+                             source=a.get("source"))
+        return f"recorded {what} ({fid})", False
+
+    def _invalidate(self, a):
+        n = self.facts.invalidate(a["subject"], a["predicate"], a["object"], ended=a.get("ended"))
+        if not n: return "error: no current fact matches; fact_query shows what holds now", True
+        return f"closed {n} fact(s)", False
 
 
 def usage_of(response):
